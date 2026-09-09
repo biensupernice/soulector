@@ -14,8 +14,13 @@ import { usePlayerPlaying } from "../EpisodesScreen/PlayerStore";
 import { EpisodeProjection } from "@/server/router";
 import {
   EpisodeTracksList,
+  PanelTabs,
   useEpisodeTracks,
 } from "../EpisodesScreen/EpisodeModalSheet";
+import {
+  EpisodeTranscriptList,
+  useHasTranscript,
+} from "../EpisodesScreen/EpisodeTranscript";
 import { AnimatePresence, motion } from "motion/react";
 import { useMedia } from "../infra/useMedia";
 
@@ -46,7 +51,7 @@ export const Episode = React.memo(
 );
 
 function EpisodeRow(props: EpisodeProps) {
-  const [showTracks, setShowTracks] = useState(false);
+  const [showPanel, setShowPanel] = useState(false);
 
   const {
     episode: episode,
@@ -112,10 +117,10 @@ function EpisodeRow(props: EpisodeProps) {
           <div className="hidden items-center justify-end space-x-8 md:flex">
             <div className="w-full flex space-x-3">
               {selected && (
-                <TracksToggle
+                <PanelToggle
                   episodeId={episode.id}
-                  open={showTracks}
-                  onToggle={() => setShowTracks((open) => !open)}
+                  open={showPanel}
+                  onToggle={() => setShowPanel((open) => !open)}
                 />
               )}
 
@@ -159,22 +164,22 @@ function EpisodeRow(props: EpisodeProps) {
         </div>
       </div>
       <AnimatePresence>
-        {selected && showTracks && (
-          <EpisodeTracksPanel episodeId={episode.id} />
-        )}
+        {selected && showPanel && <EpisodePanel episodeId={episode.id} />}
       </AnimatePresence>
     </>
   );
 }
 
 /**
- * The chevron that opens a set's cue sheet under its row.
+ * The chevron that opens a set's panel — its cue sheet, its transcript, or
+ * both — under its row.
  *
- * Only the playing row renders one, because asking whether a set has tracks is
- * a query, and a query per row is 785 live subscriptions to the cache for an
- * answer 784 of them never show.
+ * Only the playing row renders one, because asking whether a set has tracks
+ * is a query, and a query per row is 785 live subscriptions to the cache for
+ * an answer 784 of them never show. Whether a transcript exists comes from
+ * one catalogue-wide list, so that half of the question is free.
  */
-function TracksToggle({
+function PanelToggle({
   episodeId,
   open,
   onToggle,
@@ -183,11 +188,32 @@ function TracksToggle({
   open: boolean;
   onToggle: () => void;
 }) {
-  const { hasTracks } = useEpisodeTracks(episodeId);
+  // The same two hooks the panel asks, so the two conditions cannot drift
+  // apart and leave a toggle that opens nothing, or a panel that cannot be
+  // opened.
+  const { hasTracks, loaded } = useEpisodeTracks(episodeId);
+  const hasTranscript = useHasTranscript(episodeId);
 
-  if (!hasTracks) {
+  // The transcript list is one catalogue-wide query that settles early, so
+  // rendering on it alone would claim "View transcript" for a few frames on
+  // an episode that turns out to have both.
+  if (!loaded) {
     return null;
   }
+
+  if (!hasTracks && !hasTranscript) {
+    return null;
+  }
+
+  // Says what opening will actually get, rather than "tracks" for an episode
+  // whose panel is a transcript.
+  const title = open
+    ? "Close panel"
+    : hasTracks && hasTranscript
+      ? "View tracks and transcript"
+      : hasTracks
+        ? "View tracks"
+        : "View transcript";
 
   return (
     <button
@@ -197,7 +223,7 @@ function TracksToggle({
         "focus:outline-none hover:bg-gray-200 group-hover:opacity-100",
         open && "!opacity-100",
       )}
-      title={open ? "Close tracks" : "View Tracks"}
+      title={title}
       onClick={(e) => {
         e.stopPropagation();
         onToggle();
@@ -213,18 +239,41 @@ function TracksToggle({
 }
 
 /**
- * The set's cue sheet, laid out under the row it belongs to.
+ * The set's cue sheet or transcript, laid out under the row it belongs to.
  *
- * Desktop only — on a phone the same list is already in the sheet. It used to
- * be hidden with a class, which still built the whole ~600-node tracklist a
+ * Desktop only — on a phone both are already in the sheet. It used to be
+ * hidden with a class, which still built the whole ~600-node tracklist a
  * second time on every tap, so it asks the viewport instead. The question is
  * asked here rather than in the row because only the open row should be
  * holding a media query listener; asking in the row would mean 785 of them.
  */
-function EpisodeTracksPanel({ episodeId }: { episodeId: string }) {
+function EpisodePanel({ episodeId }: { episodeId: string }) {
   const isWideScreen = useMedia("(min-width: 768px)");
+  const { hasTracks } = useEpisodeTracks(episodeId);
+  const hasTranscript = useHasTranscript(episodeId);
+
+  const [panel, setPanel] = useState<"tracks" | "transcript">("tracks");
+  // No reset-on-episode-change effect, unlike the sheet: the sheet is one
+  // component reused across episodes, but each row owns its own panel and
+  // only the selected row renders one, so a different episode means this
+  // component mounting fresh rather than living on with a stale choice.
+
+  // What is actually shown, which is not always what was picked: an episode
+  // may have only one of the two, or neither.
+  const shown =
+    panel === "transcript" && hasTranscript
+      ? "transcript"
+      : hasTracks
+        ? "tracks"
+        : hasTranscript
+          ? "transcript"
+          : null;
 
   if (!isWideScreen) {
+    return null;
+  }
+
+  if (!shown) {
     return null;
   }
 
@@ -234,9 +283,34 @@ function EpisodeTracksPanel({ episodeId }: { episodeId: string }) {
       initial={{ height: 0 }}
       animate={{ height: "auto" }}
       exit={{ height: 0 }}
-      className="relative flex max-h-[calc(100vh*0.6)] items-stretch origin-top overflow-y-auto rounded-lg bg-accent"
+      className="relative flex max-h-[calc(100vh*0.6)] flex-col origin-top overflow-hidden rounded-lg bg-accent"
     >
-      <EpisodeTracksList episodeId={episodeId} />
+      {hasTracks && hasTranscript && (
+        /* px-4 to line the control up with the list beneath it, matching the
+           sheet — the two surfaces should read as the same control. */
+        <div className="relative shrink-0 px-4 pb-1 pt-3">
+          <PanelTabs
+            value={shown}
+            onChange={setPanel}
+            options={[
+              { value: "tracks", label: "Tracks" },
+              { value: "transcript", label: "Transcript" },
+            ]}
+          />
+        </div>
+      )}
+      {/* The tabs sit outside the scroll region rather than in it: a
+          transcript runs to a few thousand lines and would carry them out of
+          reach. The region is keyed by what is shown, so switching panels
+          starts the other list at the top instead of wherever this one was
+          scrolled. */}
+      <div key={shown} className="relative min-h-0 flex-1 overflow-y-auto">
+        {shown === "tracks" ? (
+          <EpisodeTracksList key={episodeId} episodeId={episodeId} />
+        ) : (
+          <EpisodeTranscriptList key={episodeId} episodeId={episodeId} />
+        )}
+      </div>
     </motion.div>
   );
 }

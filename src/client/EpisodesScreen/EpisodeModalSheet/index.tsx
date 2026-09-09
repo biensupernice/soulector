@@ -212,16 +212,17 @@ function EpisodeSheetContent({ episodeId }: { episodeId: string }) {
         <div className="relative mx-3 flex h-1/2 min-h-[14rem] shrink-0 flex-col self-stretch rounded-lg">
           <div className="absolute rounded-lg inset-0 bg-black/20"></div>
           {hasTracks && hasTranscript && (
-            <div className="relative flex shrink-0 gap-1 p-2">
-              <PanelTab
-                label="Tracks"
-                active={shown === "tracks"}
-                onClick={() => setPanel("tracks")}
-              />
-              <PanelTab
-                label="Transcript"
-                active={shown === "transcript"}
-                onClick={() => setPanel("transcript")}
+            /* px-4 lines the control up with the list beneath it, which is the
+               difference between a control that belongs to the panel and one
+               floating in its corner. */
+            <div className="relative shrink-0 px-4 pb-1 pt-3">
+              <PanelTabs
+                value={shown}
+                onChange={setPanel}
+                options={[
+                  { value: "tracks", label: "Tracks" },
+                  { value: "transcript", label: "Transcript" },
+                ]}
               />
             </div>
           )}
@@ -239,25 +240,60 @@ function EpisodeSheetContent({ episodeId }: { episodeId: string }) {
   );
 }
 
-function PanelTab({
-  label,
-  active,
-  onClick,
+/**
+ * The switch between an episode's tracklist and its transcript.
+ *
+ * One segmented control rather than two loose pills. Two pills side by side
+ * read as two unrelated buttons, and leave you working out which state you are
+ * in from a colour difference; a shared trough with one filled half says
+ * "these are the two options and you are in this one" before anything is read.
+ *
+ * The trough is black at low opacity rather than a fixed colour because this
+ * sits on the episode's own accent, pulled from its artwork — it is a
+ * different hue for every episode, and darkening whatever is behind is the
+ * only treatment that holds on all of them.
+ *
+ * The whole control lives here, container included. It used to be a single
+ * pill with each surface supplying its own wrapper, which meant the spacing
+ * was duplicated in two files and free to drift.
+ */
+export function PanelTabs<T extends string>({
+  value,
+  onChange,
+  options,
+  className,
 }: {
-  label: string;
-  active: boolean;
-  onClick: () => void;
+  value: T;
+  onChange: (value: T) => void;
+  options: { value: T; label: string }[];
+  className?: string;
 }) {
   return (
-    <button
-      onClick={onClick}
-      className={cn(
-        "rounded-full px-3 py-1 text-xs font-semibold",
-        active ? "bg-white text-accent" : "bg-white/10 text-white/80",
-      )}
+    <div
+      className={cn("inline-flex rounded-full bg-black/30 p-0.5", className)}
+      role="group"
     >
-      {label}
-    </button>
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <button
+            key={option.value}
+            onClick={() => onChange(option.value)}
+            aria-pressed={active}
+            className={cn(
+              // Tall enough to be a comfortable tap target on a phone, which
+              // the old text-xs pill was not.
+              "rounded-full px-4 py-1.5 text-[13px] font-semibold transition-colors",
+              active
+                ? "bg-white text-accent"
+                : "text-white/70 hover:text-white",
+            )}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
