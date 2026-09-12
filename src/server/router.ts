@@ -203,6 +203,24 @@ type StreamUrlsResponse = {
   stream_url: string;
 };
 
+/**
+ * Word timings on the wire: the words, and each start as a centisecond delta.
+ *
+ * The two arrays are checked to be the same length here rather than trusted,
+ * because a mismatch is silent everywhere downstream — the reader simply stops
+ * early or reads past the end, and the symptom is a transcript that highlights
+ * the wrong word rather than anything that looks like a bad request.
+ */
+const wordTimings = z
+  .object({
+    w: z.array(z.string()),
+    o: z.array(z.number().int()),
+  })
+  .refine((v) => v.w.length === v.o.length, {
+    message: "words and offsets must be the same length",
+  })
+  .optional();
+
 export const episodeRouter = router({
   "internal.episodesSync": publicProcedure.query(async ({ ctx }) => {
     // Recorded under the "api" trigger so whatever schedule calls this shows
@@ -776,6 +794,7 @@ export const episodeRouter = router({
                       text: z.string(),
                       lang: z.string().optional(),
                       logprob: z.number().optional(),
+                      words: wordTimings,
                     }),
                   )
                   .min(1),
@@ -874,6 +893,7 @@ export const episodeRouter = router({
               text: z.string(),
               lang: z.string().optional(),
               logprob: z.number().optional(),
+              words: wordTimings,
             }),
           )
           .optional(),

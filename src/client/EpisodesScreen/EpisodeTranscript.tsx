@@ -4,6 +4,58 @@ import { cn } from "@/lib/utils";
 import { formatTimeSecs } from "../helpers";
 import { usePlayerActions, usePlayerProgress } from "./PlayerStore";
 import { getScrollParent } from "./scrollParent";
+import { wordStarts, wordsSpokenBy } from "@/lib/transcriptWords";
+import type { WordTimings } from "@/lib/transcriptWords";
+
+/**
+ * The current line, with the words that have been said so far lit and the rest
+ * still dim.
+ *
+ * Only the line being spoken is broken into words. Every other line is a
+ * single span, because a two-hour episode is ten thousand words and rendering
+ * one element each would be ten thousand nodes to hand a phone for a
+ * distinction nobody can see — a line that has already passed is uniformly
+ * behind the playhead, and one still to come is uniformly ahead.
+ *
+ * Each word carries its own colour transition, so the lighting sweeps along
+ * the line as it is spoken instead of the whole line switching at once.
+ */
+function SpokenWords({
+  segment,
+  atSecs,
+}: {
+  segment: { start: number; text: string; words?: WordTimings };
+  atSecs: number;
+}) {
+  const starts = useMemo(
+    () => wordStarts(segment.start, segment.words),
+    [segment.start, segment.words],
+  );
+
+  // Transcripts published before word timings were carried through have none,
+  // and a line typed by a reviewer never will. They light all at once, which is
+  // what this did for every line until now.
+  if (!segment.words || starts.length === 0) return <>{segment.text}</>;
+
+  const spoken = wordsSpokenBy(starts, atSecs);
+
+  return (
+    <>
+      {segment.words.w.map((word, i) => (
+        <span
+          key={i}
+          className={cn(
+            "transition-colors duration-300",
+            i < spoken ? "text-white" : "text-white/40",
+          )}
+        >
+          {word}
+          {i < segment.words!.w.length - 1 ? " " : ""}
+        </span>
+      ))}
+    </>
+  );
+}
 
 /**
  * Reading along with an episode.
@@ -134,9 +186,32 @@ export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
 
   const currentRef = useRef<HTMLButtonElement | null>(null);
   const hasCenteredRef = useRef(false);
+  const scrolledAtRef = useRef(0);
+
+  /**
+   * Reading along means the current line stays put and the text moves past it,
+   * so it is centred on every change rather than only when it falls off the
+   * edge. That fights anyone who scrolls back to re-read something, so a touch
+   * of the scrollbar buys a few seconds of being left alone.
+   */
+  useEffect(() => {
+    const el = currentRef.current;
+    if (currentIndex < 0 || !el) return;
+    const container = getScrollParent(el);
+    if (!container) return;
+
+    const onScroll = () => { scrolledAtRef.current = Date.now(); };
+    container.addEventListener("wheel", onScroll, { passive: true });
+    container.addEventListener("touchmove", onScroll, { passive: true });
+    return () => {
+      container.removeEventListener("wheel", onScroll);
+      container.removeEventListener("touchmove", onScroll);
+    };
+  }, [currentIndex]);
 
   useEffect(() => {
     if (currentIndex < 0) return;
+    if (Date.now() - scrolledAtRef.current < 6000) return;
 
     const el = currentRef.current;
     if (!el) return;
@@ -145,13 +220,12 @@ export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
 
     const containerRect = container.getBoundingClientRect();
     const elRect = el.getBoundingClientRect();
-    // Already in view: leave the scroll alone. Lines change every few seconds,
-    // and yanking the page on each one would make it unreadable.
-    if (elRect.top >= containerRect.top && elRect.bottom <= containerRect.bottom) {
-      return;
-    }
     const delta =
       elRect.top - containerRect.top - (container.clientHeight - elRect.height) / 2;
+    // Under a couple of pixels is the line already being where it should be;
+    // asking for that scroll only interrupts a smooth one already running.
+    if (Math.abs(delta) < 2) return;
+
     const isFirst = !hasCenteredRef.current;
     hasCenteredRef.current = true;
     container.scrollTo({
@@ -182,6 +256,7 @@ export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
       <div className="px-1">
         {segments.map((segment, i) => {
           const isCurrent = i === currentIndex;
+          const isPast = i < currentIndex;
           return (
             <button
               key={`${segment.start}-${i}`}
@@ -196,18 +271,27 @@ export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
               <span
                 className={cn(
                   "w-11 shrink-0 pt-0.5 text-right text-[11px] tabular-nums",
-                  isCurrent ? "text-white" : "text-white/40",
+                  "transition-colors duration-500",
+                  isCurrent ? "text-white" : isPast ? "text-white/50" : "text-white/30",
                 )}
               >
                 {formatTimeSecs(segment.start)}
               </span>
               <span
                 className={cn(
-                  "min-w-0 text-sm",
-                  isCurrent ? "font-semibold text-white" : "text-white/70",
+                  "min-w-0 text-sm transition-colors duration-500",
+                  isCurrent
+                    ? "font-semibold text-white"
+                    : isPast
+                      ? "text-white/75"
+                      : "text-white/35",
                 )}
               >
-                {segment.text}
+                {isCurrent ? (
+                  <SpokenWords segment={segment} atSecs={progress / 1000} />
+                ) : (
+                  segment.text
+                )}
               </span>
             </button>
           );

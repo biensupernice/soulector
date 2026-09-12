@@ -1,5 +1,6 @@
 import { Db, ObjectId, WithId } from "mongodb";
 import { HIDDEN_COLLECTIVES } from "@/lib/collectives";
+import type { WordTimings } from "@/lib/transcriptWords";
 
 /**
  * Machine-made transcripts of episodes, once a human has passed them.
@@ -28,6 +29,23 @@ export type TranscriptSegment = {
    * was carried through, and on lines a reviewer typed by hand.
    */
   logprob?: number;
+  /**
+   * Word timings, as two parallel arrays: the words, and each word's start as
+   * a delta in centiseconds from the previous one.
+   *
+   * Whisper gives every word a start and an end, which is roughly four times
+   * the size of the line text once it reaches the wire. Two things make it
+   * affordable. Ends are dropped — the current word is simply the last one to
+   * have started, and a line split takes the new word's start — so half the
+   * numbers were never needed. And starts are deltas at centisecond
+   * resolution, which turns a column of six-figure floats into mostly two-digit
+   * integers. Together that is 66 KB gzipped for a two-hour episode against
+   * 118 KB stored plainly, on top of 30 KB for the lines alone.
+   *
+   * Absent on transcripts published before word timings were carried through,
+   * and on lines a reviewer typed by hand, so every reader must cope without.
+   */
+  words?: WordTimings;
 };
 
 export type DBEpisodeTranscript = {
