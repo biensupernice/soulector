@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/router";
 import { trpc } from "@/utils/trpc";
 import { cn } from "@/lib/utils";
@@ -6,6 +6,12 @@ import {
   LOW_CONFIDENCE_LOGPROB,
   LOW_CONFIDENCE_MIN_WORDS,
 } from "@/lib/transcriptConfidence";
+import {
+  assertSegmentsInvariants,
+  joinLines,
+  splitLine,
+  type TranscriptLine,
+} from "@/lib/transcriptEdit";
 import { formatTimeSecs } from "@/client/helpers";
 import {
   AdminPage,
@@ -288,7 +294,7 @@ function BatchView({
 
 // ---------------------------------------------------------------------------
 
-type Line = { start: number; end: number; text: string; lang?: string; logprob?: number };
+type Line = TranscriptLine;
 
 /**
  * The same identity the server's diff uses: start time, plus which one it is
@@ -307,6 +313,11 @@ function withKeys(lines: Line[]) {
 
 const PAGE = 250;
 
+/** Draft lines are stored without keys; keys are derived again at render. */
+function withoutKeys(lines: (Line & { key?: string })[]): Line[] {
+  return lines.map(({ key: _k, ...line }) => line);
+}
+
 function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
   const utils = trpc.useUtils();
   const request = trpc["admin.editRequest"].useQuery(
@@ -316,8 +327,17 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
 
   const [draft, setDraft] = useState<Line[] | null>(null);
   const [cut, setCut] = useState<Set<string>>(new Set());
+  // Lines whose start came out of a split without word timings to read it
+  // from — marked in place, so a guessed time is never mistaken for a real
+  // one. Cleared with the rest of the draft on save or discard.
+  const [estimated, setEstimated] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  // The editor commits on blur; split and join unmount it instead, so blur
+  // would re-run the commit against a draft that no longer has that line.
+  // Set on the paths that unmount, cleared when a fresh editor opens.
+  const skipBlurCommit = useRef(false);
+  const editRef = useRef<HTMLInputElement | null>(null);
   const [filter, setFilter] = useState("");
   const [changesOnly, setChangesOnly] = useState(false);
   const [lowConfOnly, setLowConfOnly] = useState(false);
@@ -335,6 +355,7 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
     onSuccess: () => {
       setDraft(null);
       setCut(new Set());
+      setEstimated(new Set());
       refresh();
     },
   });
@@ -401,7 +422,59 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
   const dirty = draft !== null || cut.size > 0;
 
   function editLine(key: string, text: string) {
+    // An empty line would break the "no line is empty" invariant the server
+    // and the word highlight both count on; cutting the line is how a line
+    // goes away.
+    if (!text.trim()) return;
     setDraft(lines.map(({ key: k, ...line }) => (k === key ? { ...line, text } : line)));
+  }
+
+  /**
+   * Split the line at a character offset of its text.
+   *
+   * `text` is whatever is in the editor at the moment — typing then hitting
+   * Enter must split the typed words, not the ones it opened with.
+   */
+  function splitLineAt(key: string, cursor: number, text?: string) {
+    const idx = lines.findIndex((l) => l.key === key);
+    if (idx < 0) return;
+    const line = text !== undefined ? { ...lines[idx], text } : lines[idx];
+    const result = splitLine(line, cursor);
+    if (!result) {
+      if (text !== undefined) editLine(key, text);
+      return;
+    }
+    const next = withoutKeys([
+      ...lines.slice(0, idx),
+      result.first,
+      result.second,
+      ...lines.slice(idx + 1),
+    ]);
+    assertSegmentsInvariants(next);
+    setDraft(next);
+    if (result.estimated) {
+      // Keys come from the start time, so re-derive the new line's the same
+      // way the list will when it renders.
+      const secondKey = withKeys(next)[idx + 1].key;
+      setEstimated((current) => new Set(current).add(secondKey));
+    }
+    setEditing(null);
+  }
+
+  /** Fold the line into the one above it. */
+  function joinWithPrevious(key: string, text?: string) {
+    const idx = lines.findIndex((l) => l.key === key);
+    if (idx <= 0) return;
+    const line = text !== undefined ? { ...lines[idx], text } : lines[idx];
+    const joined = joinLines(lines[idx - 1], line);
+    const next = withoutKeys([
+      ...lines.slice(0, idx - 1),
+      joined,
+      ...lines.slice(idx + 1),
+    ]);
+    assertSegmentsInvariants(next);
+    setDraft(next);
+    setEditing(null);
   }
 
   function toggleCut(key: string) {
@@ -499,6 +572,7 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
               if (dirty && !confirm("Discard your unsaved edits?")) return;
               setDraft(null);
               setCut(new Set());
+              setEstimated(new Set());
             }}
           >
             Discard
@@ -585,8 +659,13 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
                           ? "font-semibold text-gray-900"
                           : "text-gray-400 hover:text-gray-700",
                       )}
-                      title="What was playing here"
+                      title={
+                        estimated.has(line.key)
+                          ? "What was playing here — start is an estimate: this line was split without word timings"
+                          : "What was playing here"
+                      }
                     >
+                      {estimated.has(line.key) ? "≈" : ""}
                       {formatTimeSecs(line.start)}
                     </button>
 
@@ -607,22 +686,88 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
                     )}
 
                     {editing === line.key ? (
-                      <input
-                        autoFocus
-                        defaultValue={line.text}
-                        onBlur={(e) => {
-                          editLine(line.key, e.target.value);
-                          setEditing(null);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") e.currentTarget.blur();
-                          if (e.key === "Escape") setEditing(null);
-                        }}
-                        className="min-w-0 flex-1 rounded border border-gray-900 px-1.5 py-0.5 text-sm"
-                      />
+                      <div className="min-w-0 flex-1">
+                        <input
+                          ref={editRef}
+                          autoFocus
+                          defaultValue={line.text}
+                          onBlur={(e) => {
+                            if (skipBlurCommit.current) {
+                              skipBlurCommit.current = false;
+                              return;
+                            }
+                            editLine(line.key, e.target.value);
+                            setEditing(null);
+                          }}
+                          onKeyDown={(e) => {
+                            const el = e.currentTarget;
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              skipBlurCommit.current = true;
+                              splitLineAt(line.key, el.selectionStart ?? 0, el.value);
+                            } else if (e.key === "Escape") {
+                              skipBlurCommit.current = true;
+                              setEditing(null);
+                            } else if (
+                              e.key === "Backspace" &&
+                              el.selectionStart === 0 &&
+                              el.selectionEnd === 0
+                            ) {
+                              e.preventDefault();
+                              skipBlurCommit.current = true;
+                              joinWithPrevious(line.key, el.value);
+                            }
+                          }}
+                          className="w-full rounded border border-gray-900 px-1.5 py-0.5 text-sm"
+                        />
+                        {/* Touch needs a way in that is not a chord. These
+                            live under the editor, so only the line being
+                            edited carries them — no second row on every
+                            line. */}
+                        <div className="mt-1 flex gap-2 text-xs">
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              skipBlurCommit.current = true;
+                              splitLineAt(
+                                line.key,
+                                editRef.current?.selectionStart ?? 0,
+                                editRef.current?.value ?? line.text,
+                              );
+                            }}
+                            className="rounded border border-gray-200 px-1.5 py-0.5 text-gray-600 hover:bg-gray-50"
+                            title={
+                              line.words
+                                ? "Split at the cursor, at the nearest word's time"
+                                : "Split at the cursor — this line has no word timings, so the new start is an estimate"
+                            }
+                          >
+                            ⏎ Split here
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              skipBlurCommit.current = true;
+                              joinWithPrevious(
+                                line.key,
+                                editRef.current?.value ?? line.text,
+                              );
+                            }}
+                            className="rounded border border-gray-200 px-1.5 py-0.5 text-gray-600 hover:bg-gray-50"
+                            title="Join this line into the one above it"
+                          >
+                            ⌫ Join above
+                          </button>
+                        </div>
+                      </div>
                     ) : (
                       <button
-                        onClick={() => setEditing(line.key)}
+                        onClick={() => {
+                          skipBlurCommit.current = false;
+                          setEditing(line.key);
+                        }}
                         className={cn(
                           "min-w-0 flex-1 text-left text-sm leading-relaxed",
                           isCut && "line-through",
