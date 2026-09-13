@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/router";
 import { trpc } from "@/utils/trpc";
 import { cn } from "@/lib/utils";
@@ -12,7 +12,10 @@ import {
   splitLine,
   type TranscriptLine,
 } from "@/lib/transcriptEdit";
-import { formatTimeSecs } from "@/client/helpers";
+import { wordStarts, wordsSpokenBy } from "@/lib/transcriptWords";
+import type { WordTimings } from "@/lib/transcriptWords";
+import { clamp, formatTimeSecs } from "@/client/helpers";
+import { AudioPlayer } from "../components/AudioPlayer";
 import {
   AdminPage,
   Button,
@@ -318,6 +321,278 @@ function withoutKeys(lines: (Line & { key?: string })[]): Line[] {
   return lines.map(({ key: _k, ...line }) => line);
 }
 
+// ---------------------------------------------------------------------------
+
+/**
+ * Episode audio for the reviewer.
+ *
+ * Fixing a mishearing means knowing what was actually said, so the request
+ * view carries a small transport and a play control per line. The stream URL
+ * is deliberately not a query that runs on mount: `episode.getStreamUrl`
+ * calls SoundCloud, which is rate-limited, so it is fetched on the first
+ * press of play and never before.
+ */
+function useReviewAudio(episodeId: string | undefined, requestId: string) {
+  const utils = trpc.useUtils();
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [streamUrl, setStreamUrl] = useState<string | null>(null);
+  const [loadingStream, setLoadingStream] = useState(false);
+  const [streamFailed, setStreamFailed] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [atMs, setAtMs] = useState(0);
+  const [durationMs, setDurationMs] = useState(0);
+  // A seek asked for before the element has metadata — the first play, or a
+  // line clicked while the stream is still loading — is applied on ready.
+  const pendingSeekMs = useRef<number | null>(null);
+
+  // Switching requests re-renders this view rather than remounting it (the id
+  // is a query parameter), and the old episode must go silent the moment the
+  // reviewer moves on. Clearing the stream URL unmounts the <audio> element,
+  // whose cleanup pauses it; a fetch in flight is discarded by its guard.
+  const requestIdRef = useRef(requestId);
+  useEffect(() => {
+    requestIdRef.current = requestId;
+    setPlaying(false);
+    setStreamUrl(null);
+    setStreamFailed(false);
+    setAtMs(0);
+    setDurationMs(0);
+    pendingSeekMs.current = null;
+  }, [requestId]);
+
+  async function fetchStreamUrl(): Promise<string | null> {
+    if (!episodeId) return null;
+    setLoadingStream(true);
+    try {
+      // Stream URLs from SoundCloud are signed and short-lived, so this is
+      // fetched fresh each time rather than served from the query cache.
+      const res = await utils["episode.getStreamUrl"].fetch(
+        { episodeId },
+        { staleTime: 0 },
+      );
+      // The reviewer may have moved to another request while SoundCloud was
+      // thinking; a stale URL belongs to neither this view nor its audio.
+      if (requestIdRef.current !== requestId) return null;
+      if (!res) {
+        setStreamFailed(true);
+        return null;
+      }
+      setStreamUrl(res.stream_url);
+      return res.stream_url;
+    } catch {
+      setStreamFailed(true);
+      return null;
+    } finally {
+      setLoadingStream(false);
+    }
+  }
+
+  /** Play, seeking to `startSecs` first when the audio is already loaded. */
+  async function playFrom(startSecs: number) {
+    setStreamFailed(false);
+    if (!streamUrl && !(await fetchStreamUrl())) return;
+
+    const seekMs = Math.round(startSecs * 1000);
+    const el = audioRef.current;
+    if (el && el.currentSrc) {
+      el.currentTime = seekMs / 1000;
+      pendingSeekMs.current = null;
+    } else {
+      pendingSeekMs.current = seekMs;
+    }
+    setPlaying(true);
+  }
+
+  function togglePlay() {
+    if (playing) {
+      setPlaying(false);
+      return;
+    }
+    if (streamUrl) {
+      setPlaying(true);
+    } else {
+      void playFrom(0);
+    }
+  }
+
+  function skip(secs: number) {
+    const el = audioRef.current;
+    if (!el || !el.currentSrc) return;
+    // timeupdate does not fire while paused, so `atMs` is the last known
+    // position; skipping from it keeps the buttons honest in either state.
+    const target = clamp(atMs / 1000 + secs, 0, el.duration || Infinity);
+    el.currentTime = target;
+    setAtMs(target * 1000);
+  }
+
+  // Space plays and pauses — but Enter and Backspace already mean split and
+  // join inside a line's editor, so the shortcut must never fire while the
+  // reviewer is typing, or on a focused button (where space already means
+  // "press this"). The refs keep the listener from resubscribing on every
+  // progress tick.
+  const toggleRef = useRef(togglePlay);
+  toggleRef.current = togglePlay;
+  const skipRef = useRef(skip);
+  skipRef.current = skip;
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.code !== "Space" || e.repeat) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"].includes(
+            target.tagName,
+          ))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      toggleRef.current();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  return {
+    audioRef,
+    streamUrl,
+    loadingStream,
+    streamFailed,
+    playing,
+    atMs,
+    durationMs,
+    togglePlay,
+    skip,
+    playFrom,
+    // The element reports its own life back: ended tracks and episodes pause
+    // it, and a play() we did not initiate (autoplay policies, media keys)
+    // still shows as playing rather than as a lie on the transport.
+    element: streamUrl
+      ? {
+          ref: audioRef,
+          mp3StreamUrl: streamUrl,
+          playing,
+          onReady(duration: number) {
+            setDurationMs(duration);
+            const el = audioRef.current;
+            if (el && pendingSeekMs.current != null) {
+              el.currentTime = pendingSeekMs.current / 1000;
+              pendingSeekMs.current = null;
+            }
+          },
+          onPlayProgressChange: (ms: number) => setAtMs(ms),
+          onPause: () => setPlaying(false),
+          onPlay: () => setPlaying(true),
+          onEnded: () => setPlaying(false),
+        }
+      : null,
+  };
+}
+
+/**
+ * The current line, with the words said so far lit and the rest still dim —
+ * the same reading experience as the listening view's SpokenWords, in the
+ * review screen's light theme rather than the player's dark one. Only the
+ * playing line is broken into words; every other line stays a single span.
+ */
+function SpokenWords({
+  line,
+  atSecs,
+}: {
+  line: { start: number; text: string; words?: WordTimings };
+  atSecs: number;
+}) {
+  const starts = useMemo(
+    () => wordStarts(line.start, line.words),
+    [line.start, line.words],
+  );
+
+  if (!line.words || starts.length === 0) return <>{line.text}</>;
+
+  const spoken = wordsSpokenBy(starts, atSecs);
+
+  return (
+    <>
+      {line.words.w.map((word, i) => (
+        <span
+          key={i}
+          className={cn(
+            "transition-colors duration-300",
+            i < spoken ? "text-gray-900" : "text-gray-300",
+          )}
+        >
+          {word}
+          {i < line.words!.w.length - 1 ? " " : ""}
+        </span>
+      ))}
+    </>
+  );
+}
+
+const TRANSPORT_BUTTON =
+  "rounded-lg border border-gray-200 bg-white px-1.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40";
+
+/**
+ * Play, pause, where the audio is, and a few seconds either way. It lives in
+ * the sticky header's action slot — reachable while scrolling a two-hour
+ * transcript, without a second fixed bar competing with the page's own.
+ */
+function Transport({
+  playing,
+  loading,
+  failed,
+  ready,
+  atMs,
+  durationMs,
+  onToggle,
+  onSkip,
+}: {
+  playing: boolean;
+  loading: boolean;
+  failed: boolean;
+  ready: boolean;
+  atMs: number;
+  durationMs: number;
+  onToggle: () => void;
+  onSkip: (secs: number) => void;
+}) {
+  // Blurring on click is what lets space take over afterwards: a button left
+  // focused would swallow it as "press this" instead of play/pause.
+  const blur = (e: React.MouseEvent<HTMLButtonElement>) =>
+    e.currentTarget.blur();
+
+  return (
+    <div className="flex items-center gap-1">
+      {failed ? (
+        <span className="text-xs text-rose-600" title="The episode's audio could not be loaded">
+          no audio
+        </span>
+      ) : null}
+      <button onClick={(e) => { blur(e); onSkip(-5); }} disabled={!ready} className={TRANSPORT_BUTTON} title="Back 5 seconds">
+        −5s
+      </button>
+      <button
+        onClick={(e) => { blur(e); onToggle(); }}
+        disabled={loading}
+        className={cn(TRANSPORT_BUTTON, "px-2")}
+        title={ready ? "Play or pause (space)" : "Load the episode's audio and play"}
+      >
+        {loading ? "…" : playing ? "⏸" : "▶"}
+      </button>
+      <button onClick={(e) => { blur(e); onSkip(5); }} disabled={!ready} className={TRANSPORT_BUTTON} title="Forward 5 seconds">
+        +5s
+      </button>
+      <span className="ml-1 whitespace-nowrap text-xs tabular-nums text-gray-500">
+        {formatTimeSecs(atMs / 1000)}
+        {durationMs ? ` / ${formatTimeSecs(durationMs / 1000)}` : ""}
+      </span>
+    </div>
+  );
+}
+
 function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
   const utils = trpc.useUtils();
   const request = trpc["admin.editRequest"].useQuery(
@@ -343,6 +618,8 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
   const [lowConfOnly, setLowConfOnly] = useState(false);
   const [shown, setShown] = useState(PAGE);
   const [note, setNote] = useState<string | null>(null);
+
+  const audio = useReviewAudio(request.data?.episodeId, id);
 
   const refresh = () => {
     utils["admin.editRequest"].invalidate({ id });
@@ -418,6 +695,37 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
       return true;
     });
   }, [lines, filter, changesOnly, lowConfOnly, changedLines, lowConfLines]);
+
+  /**
+   * Which line the audio is in, so it can be marked and its words lit.
+   *
+   * Same binary search the listening view runs, over the draft's lines. The
+   * list deliberately does not follow the playhead — a reviewer is reading and
+   * editing a specific line, and a page that moves under the cursor mid-edit
+   * is far worse here than in a player.
+   */
+  const playingIndex = useMemo(() => {
+    if (audio.atMs === 0 && !audio.playing) return -1;
+    const atSecs = audio.atMs / 1000;
+    let lo = 0;
+    let hi = lines.length - 1;
+    let found = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lines[mid].start <= atSecs) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return found;
+  }, [lines, audio.atMs, audio.playing]);
+
+  const lineIndexByKey = useMemo(
+    () => new Map(lines.map((l, i) => [l.key, i])),
+    [lines],
+  );
 
   const dirty = draft !== null || cut.size > 0;
 
@@ -520,6 +828,16 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
       back={{ label: "Batch", onClick: onBack }}
       actions={
         <>
+          <Transport
+            playing={audio.playing}
+            loading={audio.loadingStream}
+            failed={audio.streamFailed}
+            ready={audio.streamUrl !== null}
+            atMs={audio.atMs}
+            durationMs={audio.durationMs}
+            onToggle={audio.togglePlay}
+            onSkip={audio.skip}
+          />
           <Pill tone={STATUS_TONE[data.status]}>{data.status}</Pill>
           {data.status === "open" ? (
             <Button
@@ -541,6 +859,10 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
         </>
       }
     >
+      {/* Nothing until the first play: the stream URL behind this element is
+          a rate-limited call to SoundCloud, so it must not run on page open. */}
+      {audio.element ? <AudioPlayer {...audio.element} /> : null}
+
       <Card>
         <p className="text-sm text-gray-500">
           From {data.source} · submitted {timeAgo(data.submittedAt)}
@@ -639,13 +961,17 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
             {visible.slice(0, shown).map((line) => {
               const isCut = cut.has(line.key);
               const change = changedLines.get(line.key);
+              const isPlayingLine = lineIndexByKey.get(line.key) === playingIndex;
               return (
                 <li
                   key={line.key}
                   className={cn(
                     "px-3 py-1.5",
                     isCut && "opacity-40",
-                    selected === line.key && "bg-gray-50",
+                    // Where the audio is outranks where you last clicked: the
+                    // playing line is the thing being listened to.
+                    isPlayingLine && "bg-sky-50",
+                    selected === line.key && !isPlayingLine && "bg-gray-50",
                   )}
                 >
                   <div className="flex items-start gap-2">
@@ -773,9 +1099,34 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
                           isCut && "line-through",
                         )}
                       >
-                        {line.text}
+                        {isPlayingLine ? (
+                          <SpokenWords line={line} atSecs={audio.atMs / 1000} />
+                        ) : (
+                          line.text
+                        )}
                       </button>
                     )}
+
+                    {/* Play from this line, for hearing what the words are.
+                        Deliberately not the timestamp — that one opens the
+                        evidence panel, a different question about the same
+                        moment — and kept small, between the text and the
+                        low/cut end of the row, so it does not crowd either. */}
+                    <button
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        void audio.playFrom(line.start);
+                      }}
+                      className={cn(
+                        "shrink-0 self-center px-0.5 text-xs",
+                        isPlayingLine
+                          ? "text-sky-600"
+                          : "text-gray-300 hover:text-gray-900",
+                      )}
+                      title={`Play from ${formatTimeSecs(line.start)}`}
+                    >
+                      ▶
+                    </button>
 
                     {lowConfLines.has(line.key) ? (
                       <span
