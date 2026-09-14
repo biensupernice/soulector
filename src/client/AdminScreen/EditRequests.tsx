@@ -47,107 +47,186 @@ const STATUS_TONE: Record<string, Tone> = {
   rejected: "neutral",
 };
 
+/**
+ * The stored status and the word for it differ on purpose. "open" is what the
+ * database has held since the first of these was written and renaming it would
+ * be a migration for no gain; "waiting" is what it actually means to whoever
+ * has to do something about it.
+ */
+function statusWord(status: string) {
+  return status === "open" ? "waiting" : status;
+}
+
 export function EditRequestsScreen() {
   const router = useRouter();
   const batchId = typeof router.query.batch === "string" ? router.query.batch : null;
-  const requestId =
-    typeof router.query.request === "string" ? router.query.request : null;
+  // `request` is the old name for the same thing; links to it still exist.
+  const changeId =
+    typeof router.query.change === "string"
+      ? router.query.change
+      : typeof router.query.request === "string"
+        ? router.query.request
+        : null;
 
   /**
    * Where you are lives in the URL, not in component state.
    *
    * Reviewing is done in long sittings, often on a phone, and anything that
    * remounts this — a reload, a dropped connection, the back button — would
-   * otherwise drop you at the top of the batch list having lost the change you
-   * were three hundred lines into. Shallow, because this is one screen rather
-   * than three pages, and the page's own data should not be refetched to move
-   * between them.
+   * otherwise drop you at the top of the list having lost the change you were
+   * three hundred lines into. Shallow, because this is one screen rather than
+   * several pages.
    */
   const go = (query: Record<string, string>) =>
     router.push({ pathname: router.pathname, query }, undefined, { shallow: true });
 
-  if (requestId) {
+  if (changeId) {
     return (
-      <RequestView
-        id={requestId}
+      <ChangeView
+        id={changeId}
+        backLabel={batchId ? "Batch" : "All changes"}
         onBack={() => go(batchId ? { batch: batchId } : { review: "1" })}
       />
     );
   }
-  if (batchId) {
-    return (
-      <BatchView
-        batchId={batchId}
-        onBack={() => go({ review: "1" })}
-        onOpen={(id) => go({ batch: batchId, request: id })}
-      />
-    );
-  }
   return (
-    <BatchList
+    <ChangeList
+      batchId={batchId}
       onBack={() => go({})}
-      onOpen={(id) => go({ batch: id })}
+      onOpen={(id) => go(batchId ? { batch: batchId, change: id } : { change: id })}
+      onClearBatch={() => go({ review: "1" })}
     />
   );
 }
 
-// ---------------------------------------------------------------------------
-
-function BatchList({
+/**
+ * Every change, in one list.
+ *
+ * It used to take three screens to reach a change: batches, then the batch,
+ * then the change. Six of seven batches hold exactly one change, so two of
+ * those screens existed to show you a list of one and make you click it. The
+ * batch is still how a set of changes arrived and is still worth seeing, but
+ * it belongs on the row as a label you can filter by, not as a floor of the
+ * building you have to walk through.
+ */
+function ChangeList({
+  batchId,
   onBack,
   onOpen,
+  onClearBatch,
 }: {
+  batchId: string | null;
   onBack: () => void;
-  onOpen: (batchId: string) => void;
+  onOpen: (id: string) => void;
+  onClearBatch: () => void;
 }) {
-  const batches = trpc["admin.editRequestBatches"].useQuery(undefined, {
-    refetchOnWindowFocus: false,
+  const utils = trpc.useUtils();
+  const [showDecided, setShowDecided] = useState(false);
+
+  const changes = trpc["admin.editRequests"].useQuery(
+    batchId ? { batchId } : {},
+    { refetchOnWindowFocus: false },
+  );
+  const applyAll = trpc["admin.applyEditRequestBatch"].useMutation({
+    onSettled: () => {
+      utils["admin.editRequests"].invalidate();
+      utils["admin.editRequestBatches"].invalidate();
+      utils["admin.syncStatus"].invalidate();
+    },
   });
+
+  const rows = changes.data ?? [];
+  const waiting = rows.filter((r) => r.status === "open");
+  const decided = rows.filter((r) => r.status !== "open");
+  // Decided changes are history: useful to look up, noise to scroll past.
+  const shown = showDecided ? rows : waiting;
+  const batchLabel = batchId ? rows[0]?.batchLabel : null;
 
   return (
     <AdminPage
-      title="Edit requests"
-      back={{ label: "Admin", onClick: onBack }}
+      title={batchLabel ?? "Changes"}
+      subtitle={
+        rows.length === 0
+          ? undefined
+          : `${waiting.length} waiting${decided.length ? ` · ${decided.length} decided` : ""}`
+      }
+      back={
+        batchId
+          ? { label: "All changes", onClick: onClearBatch }
+          : { label: "Admin", onClick: onBack }
+      }
+      actions={
+        batchId && waiting.length > 1 ? (
+          <Button
+            onClick={() => {
+              if (confirm(`Apply ${waiting.length} changes to the live episodes?`)) {
+                applyAll.mutate({ batchId });
+              }
+            }}
+            disabled={applyAll.isPending}
+          >
+            {applyAll.isPending ? "Applying…" : `Apply all ${waiting.length}`}
+          </Button>
+        ) : null
+      }
     >
+      {applyAll.data && applyAll.data.failed.length > 0 ? (
+        <Card>
+          <p className="text-sm text-rose-600">
+            {applyAll.data.applied} applied, {applyAll.data.failed.length} failed:{" "}
+            {applyAll.data.failed[0].error}
+          </p>
+        </Card>
+      ) : null}
+
       <Card padded={false}>
-        {batches.isPending ? (
+        {decided.length > 0 ? (
+          <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-2">
+            <span className="text-sm text-gray-500">
+              {showDecided
+                ? `${rows.length} changes`
+                : `${waiting.length} waiting · ${decided.length} hidden`}
+            </span>
+            <Button variant="quiet" onClick={() => setShowDecided((v) => !v)}>
+              {showDecided ? "Hide decided" : "Show decided"}
+            </Button>
+          </div>
+        ) : null}
+
+        {changes.isPending ? (
           <div className="p-4">
             <Empty>Loading…</Empty>
           </div>
-        ) : !batches.data || batches.data.length === 0 ? (
+        ) : shown.length === 0 ? (
           <div className="p-4">
             <Empty>
-              Nothing submitted yet. Batches are prepared and sent from the
-              pipeline.
+              {rows.length === 0
+                ? "Nothing submitted yet. Changes are prepared and sent from the pipeline."
+                : "Nothing waiting. Everything here has been decided."}
             </Empty>
           </div>
         ) : (
           <ul className="divide-y divide-gray-100">
-            {batches.data.map((batch) => (
-              <li key={batch.batchId}>
+            {shown.map((r) => (
+              <li key={r.id}>
                 <button
-                  onClick={() => onOpen(batch.batchId)}
-                  className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-gray-50"
+                  onClick={() => onOpen(r.id)}
+                  className="w-full px-4 py-3 text-left hover:bg-gray-50"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{batch.batchLabel}</div>
-                    <div className="mt-0.5 text-sm text-gray-500">
-                      {batch.total} {batch.total === 1 ? "change" : "changes"}
-                      {batch.counts.applied > 0
-                        ? ` · ${batch.counts.applied} applied`
-                        : ""}
-                      {batch.counts.rejected > 0
-                        ? ` · ${batch.counts.rejected} rejected`
-                        : ""}
-                      {" · "}
-                      {batch.source} · {timeAgo(batch.submittedAt)}
-                    </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="truncate font-medium">{r.episodeName}</span>
+                    <Pill tone={STATUS_TONE[r.status]}>{statusWord(r.status)}</Pill>
                   </div>
-                  {batch.counts.open > 0 ? (
-                    <Pill tone="attention">{batch.counts.open} waiting</Pill>
-                  ) : (
-                    <Pill tone="good">done</Pill>
-                  )}
+                  <div className="mt-0.5 text-sm text-gray-500">
+                    {changeSummary(r)}
+                    {r.edited ? " · edited here" : ""}
+                  </div>
+                  <div className="mt-0.5 text-xs text-gray-400">
+                    from {r.batchLabel} · {timeAgo(r.submittedAt)}
+                  </div>
+                  {r.note ? (
+                    <div className="mt-1 text-sm italic text-gray-500">{r.note}</div>
+                  ) : null}
                 </button>
               </li>
             ))}
@@ -593,7 +672,15 @@ function Transport({
   );
 }
 
-function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
+function ChangeView({
+  id,
+  onBack,
+  backLabel,
+}: {
+  id: string;
+  onBack: () => void;
+  backLabel: string;
+}) {
   const utils = trpc.useUtils();
   const request = trpc["admin.editRequest"].useQuery(
     { id },
@@ -614,7 +701,11 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
   const skipBlurCommit = useRef(false);
   const editRef = useRef<HTMLInputElement | null>(null);
   const [filter, setFilter] = useState("");
+  // When there is a previous version, what you came to see is what differs;
+  // the unchanged 500 lines are context you can ask for. A first transcript
+  // has no diff at all, so there is nothing to narrow to.
   const [changesOnly, setChangesOnly] = useState(false);
+  const [defaultedFilter, setDefaultedFilter] = useState(false);
   const [lowConfOnly, setLowConfOnly] = useState(false);
   const [shown, setShown] = useState(PAGE);
   const [note, setNote] = useState<string | null>(null);
@@ -727,6 +818,12 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
     [lines],
   );
 
+  useEffect(() => {
+    if (defaultedFilter || !data) return;
+    setDefaultedFilter(true);
+    if (data.diff && data.diff.some((row) => row.change !== "same")) setChangesOnly(true);
+  }, [data, defaultedFilter]);
+
   const dirty = draft !== null || cut.size > 0;
 
   function editLine(key: string, text: string) {
@@ -825,7 +922,7 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
           ? ` · ${lowConfLines.size} ${lowConfLines.size === 1 ? "line" : "lines"} to check`
           : "")
       }
-      back={{ label: "Batch", onClick: onBack }}
+      back={{ label: backLabel, onClick: onBack }}
       actions={
         <>
           <Transport
@@ -838,7 +935,7 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
             onToggle={audio.togglePlay}
             onSkip={audio.skip}
           />
-          <Pill tone={STATUS_TONE[data.status]}>{data.status}</Pill>
+          <Pill tone={STATUS_TONE[data.status]}>{statusWord(data.status)}</Pill>
           {data.status === "open" ? (
             <Button
               variant="danger"
@@ -864,11 +961,25 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
       {audio.element ? <AudioPlayer {...audio.element} /> : null}
 
       <Card>
-        <p className="text-sm text-gray-500">
+        {/* The first thing to settle is what this would do to the episode as
+            it stands, because "adds" and "replaces" want completely different
+            attention: one is read for quality, the other for what moved. */}
+        <p className="text-sm text-gray-700">
+          {data.current ? (
+            <>
+              This episode already has a transcript — revision{" "}
+              {data.current.revision}, {data.current.lines} lines, published{" "}
+              {timeAgo(data.current.publishedAt)}. Applying replaces it.
+            </>
+          ) : (
+            <>
+              This episode has no transcript yet. Applying publishes this as its
+              first, and nothing is overwritten.
+            </>
+          )}
+        </p>
+        <p className="mt-1 text-sm text-gray-500">
           From {data.source} · submitted {timeAgo(data.submittedAt)}
-          {data.current
-            ? ` · replacing revision ${data.current.revision}`
-            : " · nothing published yet"}
           {data.appliedRevision ? ` · now revision ${data.appliedRevision}` : ""}
         </p>
 
@@ -883,30 +994,45 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
           rows={2}
         />
 
+        {/* Save and Discard only exist once there is something to save. Four
+            buttons of equal weight, two of them permanently greyed, made it
+            unclear which one was the point of the screen — Apply is. */}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button onClick={onSave} disabled={!dirty || save.isPending}>
-            {save.isPending ? "Saving…" : "Save edits"}
-          </Button>
-          <Button
-            variant="secondary"
-            disabled={!dirty}
-            onClick={() => {
-              if (dirty && !confirm("Discard your unsaved edits?")) return;
-              setDraft(null);
-              setCut(new Set());
-              setEstimated(new Set());
-            }}
-          >
-            Discard
-          </Button>
           {dirty ? (
-            <span className="text-sm font-medium text-amber-700">unsaved</span>
-          ) : null}
+            <>
+              <Button onClick={onSave} disabled={save.isPending}>
+                {save.isPending ? "Saving…" : "Save edits"}
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  if (!confirm("Discard your unsaved edits?")) return;
+                  setDraft(null);
+                  setCut(new Set());
+                  setEstimated(new Set());
+                }}
+              >
+                Discard
+              </Button>
+              <span className="text-sm font-medium text-amber-700">
+                unsaved edits
+              </span>
+            </>
+          ) : (
+            <span className="text-sm text-gray-400">
+              Click any line to edit it · Enter splits at the cursor ·
+              Backspace at the start joins to the line above
+            </span>
+          )}
           <span className="flex-1" />
           {data.status === "open" ? (
             <Button
-              variant="secondary"
-              onClick={() => save.mutate({ id, status: "rejected" })}
+              variant="quiet"
+              onClick={() => {
+                if (confirm("Reject this change? It will not be published.")) {
+                  save.mutate({ id, status: "rejected" });
+                }
+              }}
             >
               Reject
             </Button>

@@ -73,10 +73,11 @@ function lastRunLine(run: SyncRunProjection | null) {
 
 export function AdminScreen({ onSignOut }: { onSignOut: () => void }) {
   const router = useRouter();
-  const inReview =
-    typeof router.query.batch === "string" ||
-    typeof router.query.request === "string" ||
-    typeof router.query.review === "string";
+  // Any of these means the reviewer is in the change flow rather than on the
+  // dashboard. `request` is the old name for `change`; links to it still exist.
+  const inReview = ["batch", "change", "request", "review"].some(
+    (key) => typeof router.query[key] === "string",
+  );
 
   // Reviewing a change takes the whole page. It is a long document with a
   // panel of evidence hanging off it, and it was never going to fit in a card
@@ -213,7 +214,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
             />
 
             <StatCard
-              label="Waiting to review"
+              label="Changes waiting"
               value={waiting}
               unit={waiting === 1 ? "change" : "changes"}
               tone={waiting > 0 ? "attention" : "neutral"}
@@ -243,10 +244,10 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
 
           {openBatches.length > 0 ? (
             <Card
-              title="Batches waiting"
+              title="Batches with changes waiting"
               action={
                 <Button variant="quiet" onClick={() => goToReview()}>
-                  All batches
+                  All changes
                 </Button>
               }
               padded={false}
