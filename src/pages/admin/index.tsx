@@ -2,23 +2,22 @@ import { useCallback, useEffect, useState } from "react";
 import Head from "next/head";
 import { AdminLogin } from "@/client/AdminScreen/AdminLogin";
 import { AdminScreen } from "@/client/AdminScreen/AdminScreen";
-import {
-  clearAdminAuth,
-  getStoredAdminAuth,
-} from "@/client/AdminScreen/adminAuth";
+import { checkSignedIn, signOut } from "@/client/AdminScreen/adminAuth";
 
 export default function Admin() {
-  // Read after mount: sessionStorage doesn't exist during the server render,
-  // and starting as "signed out" would flash the form for anyone signed in.
+  // Unknown until the server says whether this device's session cookie still
+  // works; starting as "signed out" would flash the form for anyone signed in.
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
 
   useEffect(() => {
-    setSignedIn(!!getStoredAdminAuth());
+    checkSignedIn()
+      .then(setSignedIn)
+      .catch(() => setSignedIn(false));
   }, []);
 
   const handleSignOut = useCallback(() => {
-    clearAdminAuth();
     setSignedIn(false);
+    signOut();
   }, []);
 
   return (
