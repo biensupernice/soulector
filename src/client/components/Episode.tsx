@@ -23,6 +23,7 @@ import {
 } from "../EpisodesScreen/EpisodeTranscript";
 import { AnimatePresence, motion } from "motion/react";
 import { useMedia } from "../infra/useMedia";
+import { useEpisodeAccent } from "../EpisodesScreen/useEpisodeAlbumArtColors";
 
 export type EpisodeProps = {
   episode: EpisodeProjection;
@@ -116,13 +117,12 @@ function EpisodeRow(props: EpisodeProps) {
           </div>
           <div className="hidden items-center justify-end space-x-8 md:flex">
             <div className="w-full flex space-x-3">
-              {selected && (
-                <PanelToggle
-                  episodeId={episode.id}
-                  open={showPanel}
-                  onToggle={() => setShowPanel((open) => !open)}
-                />
-              )}
+              <PanelToggle
+                episodeId={episode.id}
+                selected={selected}
+                open={showPanel}
+                onToggle={() => setShowPanel((open) => !open)}
+              />
 
               <button
                 className={cx(
@@ -164,22 +164,47 @@ function EpisodeRow(props: EpisodeProps) {
         </div>
       </div>
       <AnimatePresence>
-        {selected && showPanel && <EpisodePanel episodeId={episode.id} />}
+        {showPanel && <EpisodePanel episodeId={episode.id} />}
       </AnimatePresence>
     </>
   );
 }
 
 /**
- * The chevron that opens a set's panel — its cue sheet, its transcript, or
- * both — under its row.
+ * The button that opens a set's panel — its cue sheet, its transcript, or
+ * both — under its row, whether or not the set is playing.
  *
- * Only the playing row renders one, because asking whether a set has tracks
- * is a query, and a query per row is 785 live subscriptions to the cache for
- * an answer 784 of them never show. Whether a transcript exists comes from
- * one catalogue-wide list, so that half of the question is free.
+ * Asking whether a set has tracks is a query, and a query per row would be
+ * 785 live subscriptions for answers nobody looks at. So only the playing
+ * row asks up front (and hides the button when there is nothing to show);
+ * every other row offers it on hover and asks when it is opened.
  */
 function PanelToggle({
+  episodeId,
+  selected,
+  open,
+  onToggle,
+}: {
+  episodeId: string;
+  selected: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  if (selected) {
+    return (
+      <SelectedPanelToggle episodeId={episodeId} open={open} onToggle={onToggle} />
+    );
+  }
+  return (
+    <PanelToggleButton
+      open={open}
+      title={open ? "Close panel" : "View tracks"}
+      onToggle={onToggle}
+    />
+  );
+}
+
+function SelectedPanelToggle({
   episodeId,
   open,
   onToggle,
@@ -201,7 +226,8 @@ function PanelToggle({
     return null;
   }
 
-  if (!hasTracks && !hasTranscript) {
+  // An open panel keeps its button, so it can always be closed.
+  if (!hasTracks && !hasTranscript && !open) {
     return null;
   }
 
@@ -215,6 +241,18 @@ function PanelToggle({
         ? "View tracks"
         : "View transcript";
 
+  return <PanelToggleButton open={open} title={title} onToggle={onToggle} />;
+}
+
+function PanelToggleButton({
+  open,
+  title,
+  onToggle,
+}: {
+  open: boolean;
+  title: string;
+  onToggle: () => void;
+}) {
   return (
     <button
       className={cx(
@@ -249,8 +287,11 @@ function PanelToggle({
  */
 function EpisodePanel({ episodeId }: { episodeId: string }) {
   const isWideScreen = useMedia("(min-width: 768px)");
-  const { hasTracks } = useEpisodeTracks(episodeId);
+  const { hasTracks, loaded } = useEpisodeTracks(episodeId);
   const hasTranscript = useHasTranscript(episodeId);
+  // The panel can be open on a set that isn't playing, so it takes its colour
+  // from its own artwork, not from the page's accent, which follows the player.
+  const accent = useEpisodeAccent(episodeId);
 
   const [panel, setPanel] = useState<"tracks" | "transcript">("tracks");
   // No reset-on-episode-change effect, unlike the sheet: the sheet is one
@@ -273,8 +314,29 @@ function EpisodePanel({ episodeId }: { episodeId: string }) {
     return null;
   }
 
-  if (!shown) {
+  if (!loaded) {
     return null;
+  }
+
+  const style = accent
+    ? ({ "--accent": accent } as React.CSSProperties)
+    : undefined;
+
+  if (!shown) {
+    return (
+      <motion.div
+        transition={{ type: "spring", mass: 0.15, duration: 0.02 }}
+        initial={{ height: 0 }}
+        animate={{ height: "auto" }}
+        exit={{ height: 0 }}
+        style={style}
+        className="origin-top overflow-hidden rounded-lg bg-accent"
+      >
+        <div className="px-4 py-4 text-sm text-white/80">
+          No tracklist for this episode yet.
+        </div>
+      </motion.div>
+    );
   }
 
   return (
@@ -283,6 +345,7 @@ function EpisodePanel({ episodeId }: { episodeId: string }) {
       initial={{ height: 0 }}
       animate={{ height: "auto" }}
       exit={{ height: 0 }}
+      style={style}
       className="relative flex max-h-[calc(100vh*0.6)] flex-col origin-top overflow-hidden rounded-lg bg-accent"
     >
       {hasTracks && hasTranscript && (

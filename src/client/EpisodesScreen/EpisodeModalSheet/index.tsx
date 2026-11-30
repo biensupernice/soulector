@@ -26,7 +26,10 @@ import { create } from "zustand";
 import { trpc } from "@/utils/trpc";
 import { cn } from "@/lib/utils";
 import { EpisodeTrackProjection } from "@/server/router";
-import { useEpisodesScreenState } from "../useEpisodesScreenState";
+import {
+  useEpisodePlayhead,
+  useEpisodesScreenState,
+} from "../useEpisodesScreenState";
 import { useEpisodeOptionsStore } from "../EpisodeOptionsModal";
 import { getScrollParent } from "../scrollParent";
 import {
@@ -317,9 +320,10 @@ export function useEpisodeTracks(episodeId: string, enabled: boolean = true) {
 }
 
 export function EpisodeTracksList({ episodeId }: { episodeId: string }) {
-  const progress = usePlayerProgress();
-  const playerActions = usePlayerActions();
-  const progressSecs = progress / 1000;
+  const { progressMs, seekTo } = useEpisodePlayhead(episodeId);
+  // -1 rather than 0 when this isn't the episode playing, so even a track
+  // stamped 00:00 isn't marked as current.
+  const progressSecs = progressMs === null ? -1 : progressMs / 1000;
 
   const { data, loaded } = useEpisodeTracks(episodeId);
   const loadedData = loaded ? (data ?? []) : [];
@@ -379,7 +383,7 @@ export function EpisodeTracksList({ episodeId }: { episodeId: string }) {
 
   function onTrackClick(t: EpisodeTrackProjection) {
     if (t.timestamp) {
-      playerActions.setCuePosition(t.timestamp * 1000);
+      seekTo(t.timestamp);
     }
   }
 

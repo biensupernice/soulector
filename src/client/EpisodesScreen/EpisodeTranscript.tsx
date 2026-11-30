@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { trpc } from "@/utils/trpc";
 import { cn } from "@/lib/utils";
 import { formatTimeSecs } from "../helpers";
-import { usePlayerActions, usePlayerProgress } from "./PlayerStore";
+import { useEpisodePlayhead } from "./useEpisodesScreenState";
 import { getScrollParent } from "./scrollParent";
 import { wordStarts, wordsSpokenBy } from "@/lib/transcriptWords";
 import type { WordTimings } from "@/lib/transcriptWords";
@@ -174,14 +174,17 @@ function currentLineIndex(segments: { start: number }[], atSecs: number) {
 }
 
 export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
-  const progress = usePlayerProgress();
-  const playerActions = usePlayerActions();
+  const { progressMs, seekTo } = useEpisodePlayhead(episodeId);
+  const progress = progressMs ?? 0;
+  // Not the episode playing: nothing to follow, so every line reads at full
+  // strength instead of all looking "not reached yet".
+  const following = progressMs !== null;
   const { data, loaded } = useEpisodeTranscript(episodeId);
 
   const segments = loaded && data ? data.segments : [];
   const currentIndex = useMemo(
-    () => currentLineIndex(segments, progress / 1000),
-    [segments, progress],
+    () => (following ? currentLineIndex(segments, progress / 1000) : -1),
+    [segments, progress, following],
   );
 
   const currentRef = useRef<HTMLButtonElement | null>(null);
@@ -261,7 +264,7 @@ export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
             <button
               key={`${segment.start}-${i}`}
               ref={isCurrent ? currentRef : undefined}
-              onClick={() => playerActions.setCuePosition(segment.start * 1000)}
+              onClick={() => seekTo(segment.start)}
               className={cn(
                 "flex w-full items-start gap-3 rounded-md px-3 py-1.5 text-left",
                 "hover:bg-white/10 focus:outline-none",
@@ -272,7 +275,11 @@ export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
                 className={cn(
                   "w-11 shrink-0 pt-0.5 text-right text-[11px] tabular-nums",
                   "transition-colors duration-500",
-                  isCurrent ? "text-white" : isPast ? "text-white/50" : "text-white/30",
+                  isCurrent
+                    ? "text-white"
+                    : isPast || !following
+                      ? "text-white/50"
+                      : "text-white/30",
                 )}
               >
                 {formatTimeSecs(segment.start)}
@@ -282,7 +289,7 @@ export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
                   "min-w-0 text-sm transition-colors duration-500",
                   isCurrent
                     ? "font-semibold text-white"
-                    : isPast
+                    : isPast || !following
                       ? "text-white/75"
                       : "text-white/35",
                 )}
