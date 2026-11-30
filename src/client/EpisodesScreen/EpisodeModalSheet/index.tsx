@@ -21,13 +21,18 @@ import {
 } from "../PlayerStore";
 import { useGetEpisode } from "../useEpisodeHooks";
 import { Drawer } from "vaul";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { trpc } from "@/utils/trpc";
 import { cn } from "@/lib/utils";
 import { EpisodeTrackProjection } from "@/server/router";
 import { useEpisodesScreenState } from "../useEpisodesScreenState";
 import { useEpisodeOptionsStore } from "../EpisodeOptionsModal";
+import { getScrollParent } from "../scrollParent";
+import {
+  EpisodeTranscriptList,
+  useHasTranscript,
+} from "../EpisodeTranscript";
 
 interface EpisodeModalSheetStore {
   isOpen: boolean;
@@ -151,6 +156,23 @@ function EpisodeSheetTopBar({
 function EpisodeSheetContent({ episodeId }: { episodeId: string }) {
   const episode = useGetEpisode(episodeId);
   const { hasTracks } = useEpisodeTracks(episodeId);
+  const hasTranscript = useHasTranscript(episodeId);
+
+  const [panel, setPanel] = useState<"tracks" | "transcript">("tracks");
+  // The sheet is reused across episodes rather than remounted, so a choice
+  // made on one would otherwise carry to the next — where it may not exist.
+  useEffect(() => setPanel("tracks"), [episodeId]);
+
+  // What is actually shown, which is not always what was picked: an episode
+  // may have only one of the two, or neither.
+  const shown =
+    panel === "transcript" && hasTranscript
+      ? "transcript"
+      : hasTracks
+        ? "tracks"
+        : hasTranscript
+          ? "transcript"
+          : null;
 
   return (
     <div className="relative flex h-full w-full flex-col items-center justify-between space-y-3 overflow-auto pb-safe-top">
@@ -186,15 +208,91 @@ function EpisodeSheetContent({ episodeId }: { episodeId: string }) {
         </a>
         <EpisodeSheetFavoriteToggle episodeId={episodeId} />
       </div>
-      {hasTracks && (
+      {shown && (
         <div className="relative mx-3 flex h-1/2 min-h-[14rem] shrink-0 flex-col self-stretch rounded-lg">
           <div className="absolute rounded-lg inset-0 bg-black/20"></div>
+          {hasTracks && hasTranscript && (
+            /* px-4 lines the control up with the list beneath it, which is the
+               difference between a control that belongs to the panel and one
+               floating in its corner. */
+            <div className="relative shrink-0 px-4 pb-1 pt-3">
+              <PanelTabs
+                value={shown}
+                onChange={setPanel}
+                options={[
+                  { value: "tracks", label: "Tracks" },
+                  { value: "transcript", label: "Transcript" },
+                ]}
+              />
+            </div>
+          )}
           <div className="relative min-h-0 overflow-y-auto">
-            <EpisodeTracksList key={episodeId} episodeId={episodeId} />
+            {shown === "tracks" ? (
+              <EpisodeTracksList key={episodeId} episodeId={episodeId} />
+            ) : (
+              <EpisodeTranscriptList key={episodeId} episodeId={episodeId} />
+            )}
           </div>
         </div>
       )}
       <br />
+    </div>
+  );
+}
+
+/**
+ * The switch between an episode's tracklist and its transcript.
+ *
+ * One segmented control rather than two loose pills. Two pills side by side
+ * read as two unrelated buttons, and leave you working out which state you are
+ * in from a colour difference; a shared trough with one filled half says
+ * "these are the two options and you are in this one" before anything is read.
+ *
+ * The trough is black at low opacity rather than a fixed colour because this
+ * sits on the episode's own accent, pulled from its artwork — it is a
+ * different hue for every episode, and darkening whatever is behind is the
+ * only treatment that holds on all of them.
+ *
+ * The whole control lives here, container included. It used to be a single
+ * pill with each surface supplying its own wrapper, which meant the spacing
+ * was duplicated in two files and free to drift.
+ */
+export function PanelTabs<T extends string>({
+  value,
+  onChange,
+  options,
+  className,
+}: {
+  value: T;
+  onChange: (value: T) => void;
+  options: { value: T; label: string }[];
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn("inline-flex rounded-full bg-black/30 p-0.5", className)}
+      role="group"
+    >
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <button
+            key={option.value}
+            onClick={() => onChange(option.value)}
+            aria-pressed={active}
+            className={cn(
+              // Tall enough to be a comfortable tap target on a phone, which
+              // the old text-xs pill was not.
+              "rounded-full px-4 py-1.5 text-[13px] font-semibold transition-colors",
+              active
+                ? "bg-white text-accent"
+                : "text-white/70 hover:text-white",
+            )}
+          >
+            {option.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -216,21 +314,6 @@ export function useEpisodeTracks(episodeId: string, enabled: boolean = true) {
     loaded: status === "success",
     hasTracks: status === "success" && data.length > 0,
   };
-}
-
-function getScrollParent(el: HTMLElement): HTMLElement | null {
-  let node = el.parentElement;
-  while (node) {
-    const overflowY = getComputedStyle(node).overflowY;
-    if (
-      (overflowY === "auto" || overflowY === "scroll") &&
-      node.scrollHeight > node.clientHeight
-    ) {
-      return node;
-    }
-    node = node.parentElement;
-  }
-  return null;
 }
 
 export function EpisodeTracksList({ episodeId }: { episodeId: string }) {
