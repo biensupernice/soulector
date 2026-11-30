@@ -1,6 +1,6 @@
 import * as trpc from "@trpc/server";
 import * as trpcNext from "@trpc/server/adapters/next";
-import { checkAdminLogin } from "./admin-login";
+import { isAdminRequest } from "./admin-login";
 import { createDbConnection } from "./db";
 
 // eslint-disable-next-line @typescript-eslint/no-empty-interface
@@ -33,10 +33,7 @@ export async function createContext(
   // for API-response caching see https://trpc.io/docs/caching
 
   const db = await createDbConnection();
-  const isAuthenticated = await checkAdminLogin(
-    db,
-    opts.req.headers.authorization,
-  );
+  const isAuthenticated = await isAdminRequest(db, opts.req.headers);
 
   return { db, isAuthenticated };
 }

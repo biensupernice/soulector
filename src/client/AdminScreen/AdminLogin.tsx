@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { encodeAdminAuth, storeAdminAuth, verifyAdminAuth } from "./adminAuth";
+import { signIn } from "./adminAuth";
 
 export function AdminLogin({ onSignedIn }: { onSignedIn: () => void }) {
   const [username, setUsername] = useState("");
@@ -12,10 +12,8 @@ export function AdminLogin({ onSignedIn }: { onSignedIn: () => void }) {
     setChecking(true);
     setError(null);
 
-    const encoded = encodeAdminAuth(username, password);
     try {
-      if (await verifyAdminAuth(encoded)) {
-        storeAdminAuth(encoded);
+      if (await signIn(username, password)) {
         onSignedIn();
       } else {
         setError("Those credentials didn't work.");
@@ -36,7 +34,8 @@ export function AdminLogin({ onSignedIn }: { onSignedIn: () => void }) {
         <div>
           <h1 className="text-xl font-bold">Soulector Admin</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Sign in with the internal credentials.
+            Sign in once and this device stays signed in for 90 days. A
+            sign-in link works too, no password needed.
           </p>
         </div>
 
