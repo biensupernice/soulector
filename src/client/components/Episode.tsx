@@ -182,9 +182,12 @@ function TracksToggle({
   onToggle: () => void;
 }) {
   const utils = trpc.useUtils();
-  // Start fetching the tracklist as the pointer heads for the button, so it's
-  // usually there by the time of the click.
-  const prefetch = () => utils["episode.getTracks"].prefetch({ episodeId });
+  // Start fetching the tracklist and its colour as the pointer heads for the
+  // button, so they're usually there by the time of the click.
+  const prefetch = () => {
+    utils["episode.getTracks"].prefetch({ episodeId });
+    utils["episode.getAccentColor"].prefetch({ episodeId });
+  };
 
   return (
     <button
@@ -242,7 +245,9 @@ function EpisodeTracksPanel({ episodeId }: { episodeId: string }) {
       style={
         accent ? ({ "--accent": accent } as React.CSSProperties) : undefined
       }
-      className="relative flex max-h-[calc(100vh*0.6)] items-stretch origin-top overflow-y-auto rounded-lg bg-accent"
+      // The colour is worked out from the artwork on the server and can land
+      // after the panel opens, so it fades in rather than snapping.
+      className="relative flex max-h-[calc(100vh*0.6)] items-stretch origin-top overflow-y-auto rounded-lg bg-accent transition-[background-color] duration-500"
     >
       <EpisodeTracksList episodeId={episodeId} />
     </motion.div>
