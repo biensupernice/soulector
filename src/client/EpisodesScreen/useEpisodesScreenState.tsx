@@ -133,3 +133,32 @@ export function usePlayEpisodeMutation() {
 export const playEpisodeMutationKey = {
   queryKey: ["playEpisode"],
 };
+
+/**
+ * Where an episode's tracklist stands against the player, for a list that
+ * can be open on any episode, not only the one playing.
+ *
+ * `progressMs` is null unless this is the episode playing, so a list open on
+ * another episode doesn't light up a track from somebody else's set. Seeking
+ * in the episode playing just moves the playhead; seeking in any other starts
+ * it from there, the same way a search result does.
+ */
+export function useEpisodePlayhead(episodeId: string) {
+  const progressMs = usePlayerStore((s) =>
+    s.currentEpisodeId === episodeId ? s.progress : null,
+  );
+  const playerActions = usePlayerActions();
+  const { mutate } = usePlayEpisodeMutation();
+
+  function seekTo(secs: number) {
+    if (usePlayerStore.getState().currentEpisodeId === episodeId) {
+      playerActions.setCuePosition(secs * 1000);
+      return;
+    }
+    useRadioStore.getState().actions.tuneOut();
+    playerActions.loadEpisode(episodeId, secs * 1000);
+    mutate(episodeId);
+  }
+
+  return { progressMs, seekTo };
+}

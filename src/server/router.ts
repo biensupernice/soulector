@@ -81,6 +81,9 @@ export function episodeProjectionFromDb(e: WithId<DBEpisode>) {
     // without one getStreamUrl has nothing to return. Radio mode uses this to
     // keep unplayable episodes out of the broadcast schedule.
     hasStreamableAudio: e.source !== "MIXCLOUD" || !!e.archive_url,
+    // Lets a list offer the tracklist only where there is one, without a
+    // query per row. Callers that don't need it project only the first track.
+    hasTracks: (e.tracks?.length ?? 0) > 0,
   } as const;
 }
 
@@ -111,6 +114,7 @@ export function episodeProjectionFromFromObj(
     collectiveSlug: e.collective_slug,
     artworkUrl: e.picture_large,
     hasStreamableAudio: true,
+    hasTracks: false,
   } as const;
 }
 
@@ -506,6 +510,8 @@ export const episodeRouter = router({
             picture_large: 1,
             collective_slug: 1,
             archive_url: 1,
+            // Just enough to say whether there is a tracklist.
+            tracks: { $slice: 1 },
           },
         })
         .sort({

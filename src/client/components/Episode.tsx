@@ -16,8 +16,10 @@ import {
   EpisodeTracksList,
   useEpisodeTracks,
 } from "../EpisodesScreen/EpisodeModalSheet";
+import { trpc } from "@/utils/trpc";
 import { AnimatePresence, motion } from "motion/react";
 import { useMedia } from "../infra/useMedia";
+import { useEpisodeAccent } from "../EpisodesScreen/useEpisodeAlbumArtColors";
 
 export type EpisodeProps = {
   episode: EpisodeProjection;
@@ -111,7 +113,7 @@ function EpisodeRow(props: EpisodeProps) {
           </div>
           <div className="hidden items-center justify-end space-x-8 md:flex">
             <div className="w-full flex space-x-3">
-              {selected && (
+              {episode.hasTracks && (
                 <TracksToggle
                   episodeId={episode.id}
                   open={showTracks}
@@ -159,20 +161,16 @@ function EpisodeRow(props: EpisodeProps) {
         </div>
       </div>
       <AnimatePresence>
-        {selected && showTracks && (
-          <EpisodeTracksPanel episodeId={episode.id} />
-        )}
+        {showTracks && <EpisodeTracksPanel episodeId={episode.id} />}
       </AnimatePresence>
     </>
   );
 }
 
 /**
- * The chevron that opens a set's cue sheet under its row.
- *
- * Only the playing row renders one, because asking whether a set has tracks is
- * a query, and a query per row is 785 live subscriptions to the cache for an
- * answer 784 of them never show.
+ * The chevron that opens a set's cue sheet under its row, on any row whose
+ * set has one, playing or not. Whether it has one comes with the episode
+ * list, so there is no query per row and no button that opens onto nothing.
  */
 function TracksToggle({
   episodeId,
@@ -183,14 +181,18 @@ function TracksToggle({
   open: boolean;
   onToggle: () => void;
 }) {
-  const { hasTracks } = useEpisodeTracks(episodeId);
-
-  if (!hasTracks) {
-    return null;
-  }
+  const utils = trpc.useUtils();
+  // Start fetching the tracklist and its colour as the pointer heads for the
+  // button, so they're usually there by the time of the click.
+  const prefetch = () => {
+    utils["episode.getTracks"].prefetch({ episodeId });
+    utils["episode.getAccentColor"].prefetch({ episodeId });
+  };
 
   return (
     <button
+      onMouseEnter={prefetch}
+      onFocus={prefetch}
       className={cx(
         "inline-block rounded-full p-2",
         "transition-all duration-200 ease-in-out opacity-0",
@@ -223,8 +225,14 @@ function TracksToggle({
  */
 function EpisodeTracksPanel({ episodeId }: { episodeId: string }) {
   const isWideScreen = useMedia("(min-width: 768px)");
+  // The panel can be open on a set that isn't playing, so it takes its colour
+  // from its own artwork, not from the page's accent, which follows the player.
+  const accent = useEpisodeAccent(episodeId);
+  // Open only once the tracks are here. Opening first sprang the panel open
+  // onto nothing, then it snapped to full height when they arrived.
+  const { loaded } = useEpisodeTracks(episodeId);
 
-  if (!isWideScreen) {
+  if (!isWideScreen || !loaded) {
     return null;
   }
 
@@ -234,7 +242,12 @@ function EpisodeTracksPanel({ episodeId }: { episodeId: string }) {
       initial={{ height: 0 }}
       animate={{ height: "auto" }}
       exit={{ height: 0 }}
-      className="relative flex max-h-[calc(100vh*0.6)] items-stretch origin-top overflow-y-auto rounded-lg bg-accent"
+      style={
+        accent ? ({ "--accent": accent } as React.CSSProperties) : undefined
+      }
+      // The colour is worked out from the artwork on the server and can land
+      // after the panel opens, so it fades in rather than snapping.
+      className="relative flex max-h-[calc(100vh*0.6)] items-stretch origin-top overflow-y-auto rounded-lg bg-accent transition-[background-color] duration-500"
     >
       <EpisodeTracksList episodeId={episodeId} />
     </motion.div>
