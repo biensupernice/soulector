@@ -12,7 +12,11 @@ import {
 import { usePlayEpisodeMutation } from "../EpisodesScreen/useEpisodesScreenState";
 import { usePlayerPlaying } from "../EpisodesScreen/PlayerStore";
 import { EpisodeProjection } from "@/server/router";
-import { EpisodeTracksList } from "../EpisodesScreen/EpisodeModalSheet";
+import {
+  EpisodeTracksList,
+  useEpisodeTracks,
+} from "../EpisodesScreen/EpisodeModalSheet";
+import { trpc } from "@/utils/trpc";
 import { AnimatePresence, motion } from "motion/react";
 import { useMedia } from "../infra/useMedia";
 import { useEpisodeAccent } from "../EpisodesScreen/useEpisodeAlbumArtColors";
@@ -111,6 +115,7 @@ function EpisodeRow(props: EpisodeProps) {
             <div className="w-full flex space-x-3">
               {episode.hasTracks && (
                 <TracksToggle
+                  episodeId={episode.id}
                   open={showTracks}
                   onToggle={() => setShowTracks((open) => !open)}
                 />
@@ -168,14 +173,23 @@ function EpisodeRow(props: EpisodeProps) {
  * list, so there is no query per row and no button that opens onto nothing.
  */
 function TracksToggle({
+  episodeId,
   open,
   onToggle,
 }: {
+  episodeId: string;
   open: boolean;
   onToggle: () => void;
 }) {
+  const utils = trpc.useUtils();
+  // Start fetching the tracklist as the pointer heads for the button, so it's
+  // usually there by the time of the click.
+  const prefetch = () => utils["episode.getTracks"].prefetch({ episodeId });
+
   return (
     <button
+      onMouseEnter={prefetch}
+      onFocus={prefetch}
       className={cx(
         "inline-block rounded-full p-2",
         "transition-all duration-200 ease-in-out opacity-0",
@@ -211,8 +225,11 @@ function EpisodeTracksPanel({ episodeId }: { episodeId: string }) {
   // The panel can be open on a set that isn't playing, so it takes its colour
   // from its own artwork, not from the page's accent, which follows the player.
   const accent = useEpisodeAccent(episodeId);
+  // Open only once the tracks are here. Opening first sprang the panel open
+  // onto nothing, then it snapped to full height when they arrived.
+  const { loaded } = useEpisodeTracks(episodeId);
 
-  if (!isWideScreen) {
+  if (!isWideScreen || !loaded) {
     return null;
   }
 
