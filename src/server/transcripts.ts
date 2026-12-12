@@ -223,10 +223,19 @@ export type PublishTranscriptInput = {
 export async function publishTranscript(db: Db, input: PublishTranscriptInput) {
   const episodeId = new ObjectId(input.episodeId);
   const episode = await db
-    .collection<{ name: string; collective_slug: string; duration: number }>("tracksOld")
-    .findOne({ _id: episodeId }, { projection: { name: 1, collective_slug: 1, duration: 1 } });
+    .collection<{ name: string; collective_slug: string; duration: number; tracks?: unknown[] }>("tracksOld")
+    .findOne(
+      { _id: episodeId },
+      { projection: { name: 1, collective_slug: 1, duration: 1, tracks: { $slice: 1 } } },
+    );
 
   if (!episode) throw new Error(`no episode ${input.episodeId}`);
+  // Sung lines are only checked against the lyrics of the songs the tracklist
+  // names. Without one, every sung line is judged like talk and most of the
+  // music turns into holes, so a transcript waits until its tracklist exists.
+  if (!episode.tracks?.length) {
+    throw new Error(`${episode.name} has no tracklist yet, so its transcript can't be published`);
+  }
 
   const segments = input.segments
     .filter((s) => s.unclear || s.text.trim().length > 0)
