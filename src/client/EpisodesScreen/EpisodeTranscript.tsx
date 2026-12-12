@@ -68,41 +68,94 @@ function SpokenWords({
 /**
  * A stretch whose words the checks couldn't stand behind.
  *
- * Shown as a quiet placeholder rather than left out, so the timeline keeps its
- * shape: reading along never jumps, and a tap still plays what was said. A
- * long stretch says how long, so a minute of unclear rap reads as a minute
- * rather than as one missing line.
+ * Kept in place rather than left out, so the timeline keeps its shape: reading
+ * along never jumps, and a tap still plays what was said.
+ *
+ * A short one is a line we can't vouch for, and says so the way closed
+ * captions do: "[unclear]". A long one inside the tracklist is a song with no
+ * lyrics to check against, and reads as music: three notes that fill as it
+ * plays, so you can see how far through it you are without it looking like
+ * something loading.
  */
-const UNCLEAR_LENGTH_SHOWN_FROM_S = 20;
+const MUSIC_FROM_S = 10;
+
+function isMusicStretch(
+  segment: { start: number; end: number },
+  firstTrackStart: number | undefined,
+) {
+  return (
+    firstTrackStart !== undefined &&
+    segment.start >= firstTrackStart &&
+    segment.end - segment.start >= MUSIC_FROM_S
+  );
+}
 
 function UnclearStretch({
   segment,
   isCurrent,
   isPast,
+  isMusic,
+  atSecs,
+  big,
 }: {
   segment: { start: number; end: number };
   isCurrent: boolean;
   isPast: boolean;
+  isMusic: boolean;
+  atSecs: number;
+  big: boolean;
 }) {
-  const length = segment.end - segment.start;
+  const tone = isCurrent
+    ? "text-white/80"
+    : isPast
+      ? "text-white/50"
+      : "text-white/35";
+
+  if (!isMusic) {
+    return (
+      <span
+        className={cn(
+          "font-semibold transition-colors duration-500",
+          big ? "text-lg" : "text-[15px]",
+          tone,
+        )}
+      >
+        [unclear]
+      </span>
+    );
+  }
+
+  const played = isPast
+    ? 1
+    : isCurrent
+      ? Math.min(1, Math.max(0, (atSecs - segment.start) / (segment.end - segment.start)))
+      : 0;
   return (
     <span
+      aria-hidden
       className={cn(
-        "min-w-0 text-sm font-semibold italic transition-colors duration-500",
-        isCurrent ? "text-white/80" : isPast ? "text-white/50" : "text-white/35",
+        "flex gap-3 py-0.5 leading-none transition-colors duration-500",
+        big ? "text-[26px]" : "text-[22px]",
+        tone,
       )}
     >
-      Unclear
-      {length >= UNCLEAR_LENGTH_SHOWN_FROM_S ? (
-        <span className="not-italic"> · {formatUnclearLength(length)}</span>
-      ) : null}
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="transition-opacity duration-300"
+          // Each note fills over its own third of the stretch.
+          style={{ opacity: 0.3 + 0.7 * Math.min(1, Math.max(0, played * 3 - i)) }}
+        >
+          ♪
+        </span>
+      ))}
     </span>
   );
 }
 
-function formatUnclearLength(secs: number) {
-  if (secs < 90) return `${Math.round(secs / 5) * 5}s`;
-  return `${Math.round(secs / 60)} min`;
+function formatStretchLength(secs: number) {
+  if (secs < 90) return `${Math.round(secs / 5) * 5} seconds`;
+  return `${Math.round(secs / 60)} minutes`;
 }
 
 /**
@@ -275,6 +328,7 @@ export function EpisodeTranscriptList({
     // trackStarts is a fresh array each render; its contents are what count.
     [segments, trackStarts.join(",")],
   );
+  const firstTrackStart = trackStarts.length ? Math.min(...trackStarts) : undefined;
   const currentIndex = useMemo(
     () => currentLineIndex(segments, progress / 1000),
     [segments, progress],
@@ -344,6 +398,7 @@ export function EpisodeTranscriptList({
       {segments.map((segment, i) => {
         const isCurrent = i === currentIndex;
         const isPast = i < currentIndex;
+        const isMusic = !!segment.unclear && isMusicStretch(segment, firstTrackStart);
         return (
           <button
             key={`${segment.start}-${i}`}
@@ -368,13 +423,22 @@ export function EpisodeTranscriptList({
             )}
             title={`Play from ${formatTimeSecs(segment.start)}`}
             aria-label={
-              segment.unclear
-                ? `Unclear, ${formatTimeSecs(segment.start)}. Play from here`
-                : undefined
+              !segment.unclear
+                ? undefined
+                : isMusic
+                  ? `Music, ${formatStretchLength(segment.end - segment.start)}, ${formatTimeSecs(segment.start)}. Play from here`
+                  : `Unclear, ${formatTimeSecs(segment.start)}. Play from here`
             }
           >
             {segment.unclear ? (
-              <UnclearStretch segment={segment} isCurrent={isCurrent} isPast={isPast} />
+              <UnclearStretch
+                segment={segment}
+                isCurrent={isCurrent}
+                isPast={isPast}
+                isMusic={isMusic}
+                atSecs={progress / 1000}
+                big={big}
+              />
             ) : isCurrent ? (
               <SpokenWords segment={segment} atSecs={progress / 1000} />
             ) : (
