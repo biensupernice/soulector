@@ -22,6 +22,12 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- Debug builds can be pointed at a dev server on the local network (APIClient.baseURL). -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<!-- Deep links opened by the home-screen widget (soulector://tune-in etc.) -->
 	<key>CFBundleURLTypes</key>
 	<array>
