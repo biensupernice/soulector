@@ -37,11 +37,19 @@ function SpokenWords({
   // what this did for every line until now.
   if (!segment.words || starts.length === 0) return <>{segment.text}</>;
 
+  // The timings belong to the words as the transcriber heard them, and the
+  // line may since have been corrected ("Joe K." to "Joe Kay."). Show the
+  // corrected words with the heard timings when they still line up one for
+  // one; when a fix changed the word count they don't, so light the line
+  // whole rather than show it reverting to the uncorrected words.
+  const shown = segment.text.split(/\s+/).filter(Boolean);
+  if (shown.length !== segment.words.w.length) return <>{segment.text}</>;
+
   const spoken = wordsSpokenBy(starts, atSecs);
 
   return (
     <>
-      {segment.words.w.map((word, i) => (
+      {shown.map((word, i) => (
         <span
           key={i}
           className={cn(
@@ -50,11 +58,51 @@ function SpokenWords({
           )}
         >
           {word}
-          {i < segment.words!.w.length - 1 ? " " : ""}
+          {i < shown.length - 1 ? " " : ""}
         </span>
       ))}
     </>
   );
+}
+
+/**
+ * A stretch whose words the checks couldn't stand behind.
+ *
+ * Shown as a quiet placeholder rather than left out, so the timeline keeps its
+ * shape: reading along never jumps, and a tap still plays what was said. A
+ * long stretch says how long, so a minute of unclear rap reads as a minute
+ * rather than as one missing line.
+ */
+const UNCLEAR_LENGTH_SHOWN_FROM_S = 20;
+
+function UnclearStretch({
+  segment,
+  isCurrent,
+  isPast,
+}: {
+  segment: { start: number; end: number };
+  isCurrent: boolean;
+  isPast: boolean;
+}) {
+  const length = segment.end - segment.start;
+  return (
+    <span
+      className={cn(
+        "min-w-0 text-sm font-semibold italic transition-colors duration-500",
+        isCurrent ? "text-white/80" : isPast ? "text-white/50" : "text-white/35",
+      )}
+    >
+      Unclear
+      {length >= UNCLEAR_LENGTH_SHOWN_FROM_S ? (
+        <span className="not-italic"> · {formatUnclearLength(length)}</span>
+      ) : null}
+    </span>
+  );
+}
+
+function formatUnclearLength(secs: number) {
+  if (secs < 90) return `${Math.round(secs / 5) * 5}s`;
+  return `${Math.round(secs / 60)} min`;
 }
 
 /**
@@ -152,6 +200,39 @@ export function useTranscriptSearch(query: string) {
 }
 
 /**
+ * A soft edge where a scrolling list meets something that stays put.
+ *
+ * Text that scrolls up to a fixed control and is cut off flat reads as a
+ * mistake; fading it out over the last stretch says "there is more, it went
+ * under here", the way Spotify's lyrics card does at both ends. Put on the
+ * scroll container itself, so the fade stays at the edges as the list moves.
+ */
+export const SCROLL_FADE =
+  "[mask-image:linear-gradient(to_bottom,transparent,#000_24px,#000_calc(100%-32px),transparent)]";
+
+/**
+ * Where each song starts, as the index of the first line said after it.
+ *
+ * The only mark a new song gets is a little extra space above that line:
+ * the tracklist already says what it is, and anything louder in the middle
+ * of the words read as noise.
+ */
+function songStartLines(
+  segments: { start: number }[],
+  trackStarts: number[],
+) {
+  const out = new Set<number>();
+  const starts = [...trackStarts].sort((a, b) => a - b);
+  let i = 0;
+  for (const t of starts) {
+    while (i < segments.length && segments[i].start < t) i++;
+    // A track starting before the first line needs no space above it.
+    if (i > 0 && i < segments.length) out.add(i);
+  }
+  return out;
+}
+
+/**
  * The transcript, following the playhead.
  *
  * Binary search rather than a scan: a two-hour episode is a few thousand
@@ -173,12 +254,27 @@ function currentLineIndex(segments: { start: number }[], atSecs: number) {
   return found;
 }
 
-export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
+export function EpisodeTranscriptList({
+  episodeId,
+  size = "md",
+  trackStarts = [],
+}: {
+  episodeId: string;
+  /** "lg" on a wide screen, where there is room for bigger lines. */
+  size?: "md" | "lg";
+  /** Seconds at which each track starts, to leave a gap where songs change. */
+  trackStarts?: number[];
+}) {
   const progress = usePlayerProgress();
   const playerActions = usePlayerActions();
   const { data, loaded } = useEpisodeTranscript(episodeId);
 
   const segments = loaded && data ? data.segments : [];
+  const songStarts = useMemo(
+    () => songStartLines(segments, trackStarts),
+    // trackStarts is a fresh array each render; its contents are what count.
+    [segments, trackStarts.join(",")],
+  );
   const currentIndex = useMemo(
     () => currentLineIndex(segments, progress / 1000),
     [segments, progress],
@@ -241,68 +337,64 @@ export function EpisodeTranscriptList({ episodeId }: { episodeId: string }) {
   }
   if (segments.length === 0) return null;
 
-  return (
-    <div className="relative w-full py-4 text-white">
-      <div className="mb-4 flex items-baseline justify-between px-4">
-        <div className="text-lg font-bold">Transcript</div>
-        <div className="text-xs text-white/60">
-          {segments.length} lines
-          {data && data.langs.length > 1
-            ? ` · ${data.langs.slice(0, 3).join(", ")}`
-            : ""}
-        </div>
-      </div>
+  const big = size === "lg";
 
-      <div className="px-1">
-        {segments.map((segment, i) => {
-          const isCurrent = i === currentIndex;
-          const isPast = i < currentIndex;
-          return (
-            <button
-              key={`${segment.start}-${i}`}
-              ref={isCurrent ? currentRef : undefined}
-              onClick={() => playerActions.setCuePosition(segment.start * 1000)}
-              className={cn(
-                "flex w-full items-start gap-3 rounded-md px-3 py-1.5 text-left",
-                "hover:bg-white/10 focus:outline-none",
-              )}
-              title={`Play from ${formatTimeSecs(segment.start)}`}
-            >
-              <span
-                className={cn(
-                  "w-11 shrink-0 pt-0.5 text-right text-[11px] tabular-nums",
-                  "transition-colors duration-500",
-                  isCurrent ? "text-white" : isPast ? "text-white/50" : "text-white/30",
-                )}
-              >
-                {formatTimeSecs(segment.start)}
-              </span>
-              <span
-                className={cn(
-                  "min-w-0 text-sm transition-colors duration-500",
-                  isCurrent
-                    ? "font-semibold text-white"
-                    : isPast
-                      ? "text-white/75"
-                      : "text-white/35",
-                )}
-              >
-                {isCurrent ? (
-                  <SpokenWords segment={segment} atSecs={progress / 1000} />
-                ) : (
-                  segment.text
-                )}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+  return (
+    <div className={cn("relative w-full text-white", big ? "py-6" : "py-3")}>
+      {segments.map((segment, i) => {
+        const isCurrent = i === currentIndex;
+        const isPast = i < currentIndex;
+        return (
+          <button
+            key={`${segment.start}-${i}`}
+            ref={isCurrent ? currentRef : undefined}
+            onClick={() => playerActions.setCuePosition(segment.start * 1000)}
+            className={cn(
+              "block w-full text-left focus:outline-none",
+              // What has been said is near-white, what is still to come is
+              // dim white, and the line being said is the brightest thing on
+              // the card. Not Spotify's dark text: every accent the artwork
+              // gives is deep, and black on it all but disappears.
+              "font-bold tracking-[-0.01em] transition-colors duration-500",
+              big
+                ? "max-w-[40rem] px-7 py-[7px] text-2xl leading-[1.22]"
+                : "px-4 py-1.5 text-[19px] leading-[1.22]",
+              songStarts.has(i) && (big ? "mt-7" : "mt-6"),
+              isCurrent
+                ? "text-white"
+                : isPast
+                  ? "text-white/90 hover:text-white"
+                  : "text-white/45 hover:text-white/70",
+            )}
+            title={`Play from ${formatTimeSecs(segment.start)}`}
+            aria-label={
+              segment.unclear
+                ? `Unclear, ${formatTimeSecs(segment.start)}. Play from here`
+                : undefined
+            }
+          >
+            {segment.unclear ? (
+              <UnclearStretch segment={segment} isCurrent={isCurrent} isPast={isPast} />
+            ) : isCurrent ? (
+              <SpokenWords segment={segment} atSecs={progress / 1000} />
+            ) : (
+              segment.text
+            )}
+          </button>
+        );
+      })}
 
       {/* Said plainly, because a transcript that reads oddly should look like
           a machine's work rather than something the show got wrong. */}
-      <p className="mt-4 px-4 text-[11px] leading-relaxed text-white/40">
-        Transcribed automatically and checked by hand. Lyrics and names may
-        still be wrong.
+      <p
+        className={cn(
+          "mt-6 text-[11px] leading-relaxed text-white/50",
+          big ? "max-w-[40rem] px-7" : "px-4",
+        )}
+      >
+        {segments.some((s) => s.unclear)
+          ? "Transcribed automatically and cross-checked. Where the checks couldn’t agree on the words, the line is marked unclear — tap it to listen."
+          : "Transcribed automatically and checked by hand. Lyrics and names may still be wrong."}
       </p>
     </div>
   );

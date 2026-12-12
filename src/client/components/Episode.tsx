@@ -14,11 +14,14 @@ import { usePlayerPlaying } from "../EpisodesScreen/PlayerStore";
 import { EpisodeProjection } from "@/server/router";
 import {
   EpisodeTracksList,
-  PanelTabs,
+  trackStartSecs,
   useEpisodeTracks,
 } from "../EpisodesScreen/EpisodeModalSheet";
+import { Cross2Icon } from "@radix-ui/react-icons";
+import { cn } from "@/lib/utils";
 import {
   EpisodeTranscriptList,
+  SCROLL_FADE,
   useHasTranscript,
 } from "../EpisodesScreen/EpisodeTranscript";
 import { AnimatePresence, motion } from "motion/react";
@@ -249,31 +252,23 @@ function PanelToggle({
  */
 function EpisodePanel({ episodeId }: { episodeId: string }) {
   const isWideScreen = useMedia("(min-width: 768px)");
-  const { hasTracks } = useEpisodeTracks(episodeId);
+  const { data: tracks, hasTracks } = useEpisodeTracks(episodeId);
   const hasTranscript = useHasTranscript(episodeId);
 
-  const [panel, setPanel] = useState<"tracks" | "transcript">("tracks");
-  // No reset-on-episode-change effect, unlike the sheet: the sheet is one
-  // component reused across episodes, but each row owns its own panel and
-  // only the selected row renders one, so a different episode means this
-  // component mounting fresh rather than living on with a stale choice.
-
-  // What is actually shown, which is not always what was picked: an episode
-  // may have only one of the two, or neither.
-  const shown =
-    panel === "transcript" && hasTranscript
-      ? "transcript"
-      : hasTracks
-        ? "tracks"
-        : hasTranscript
-          ? "transcript"
-          : null;
+  // The tracklist is the panel, as it always was; the transcript is a card
+  // that slides in beside it when asked for, and goes away again with its own
+  // close. No switch: on a wide screen there is room for both at once.
+  // No reset-on-episode-change effect, unlike the sheet: each row owns its own
+  // panel and only the selected row renders one.
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  // An episode with a transcript and no tracklist has nothing else to show.
+  const showTranscript = hasTranscript && (transcriptOpen || !hasTracks);
 
   if (!isWideScreen) {
     return null;
   }
 
-  if (!shown) {
+  if (!hasTracks && !hasTranscript) {
     return null;
   }
 
@@ -285,30 +280,60 @@ function EpisodePanel({ episodeId }: { episodeId: string }) {
       exit={{ height: 0 }}
       className="relative flex max-h-[calc(100vh*0.6)] flex-col origin-top overflow-hidden rounded-lg bg-accent"
     >
-      {hasTracks && hasTranscript && (
-        /* px-4 to line the control up with the list beneath it, matching the
-           sheet — the two surfaces should read as the same control. */
-        <div className="relative shrink-0 px-4 pb-1 pt-3">
-          <PanelTabs
-            value={shown}
-            onChange={setPanel}
-            options={[
-              { value: "tracks", label: "Tracks" },
-              { value: "transcript", label: "Transcript" },
-            ]}
-          />
-        </div>
-      )}
-      {/* The tabs sit outside the scroll region rather than in it: a
-          transcript runs to a few thousand lines and would carry them out of
-          reach. The region is keyed by what is shown, so switching panels
-          starts the other list at the top instead of wherever this one was
-          scrolled. */}
-      <div key={shown} className="relative min-h-0 flex-1 overflow-y-auto">
-        {shown === "tracks" ? (
-          <EpisodeTracksList key={episodeId} episodeId={episodeId} />
-        ) : (
-          <EpisodeTranscriptList key={episodeId} episodeId={episodeId} />
+      <div
+        className={cn(
+          "grid min-h-0 flex-1",
+          showTranscript && "h-[calc(100vh*0.6)] gap-1.5 pr-3",
+        )}
+        style={{
+          gridTemplateColumns: !hasTracks
+            ? "minmax(0,1fr)"
+            : showTranscript
+              ? "minmax(0,1fr) minmax(0,1.7fr)"
+              : "minmax(0,1fr) 0fr",
+        }}
+      >
+        {hasTracks && (
+          <div className="relative min-h-0 overflow-y-auto">
+            <EpisodeTracksList
+              key={episodeId}
+              episodeId={episodeId}
+              headerAction={
+                hasTranscript && !showTranscript ? (
+                  <button
+                    onClick={() => setTranscriptOpen(true)}
+                    className="-my-1 rounded-md px-2 py-1 text-[13px] font-semibold text-white/65 hover:bg-white/10 hover:text-white focus:outline-none"
+                  >
+                    Transcript ›
+                  </button>
+                ) : null
+              }
+            />
+          </div>
+        )}
+        {showTranscript && (
+          <div className="my-3 flex min-h-0 flex-col rounded-lg bg-white/15 animate-in fade-in slide-in-from-right-4 duration-300">
+            <div className="flex shrink-0 items-center justify-between pb-1 pl-7 pr-2 pt-2">
+              <div className="text-[15px] font-bold text-white">Transcript</div>
+              {hasTracks && (
+                <button
+                  onClick={() => setTranscriptOpen(false)}
+                  aria-label="Close transcript"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/25 text-white hover:bg-black/40 focus:outline-none"
+                >
+                  <Cross2Icon />
+                </button>
+              )}
+            </div>
+            <div className={cn("relative min-h-0 flex-1 overflow-y-auto", SCROLL_FADE)}>
+              <EpisodeTranscriptList
+                key={episodeId}
+                episodeId={episodeId}
+                size="lg"
+                trackStarts={trackStartSecs(tracks)}
+              />
+            </div>
+          </div>
         )}
       </div>
     </motion.div>

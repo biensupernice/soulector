@@ -21,7 +21,8 @@ import {
 } from "../PlayerStore";
 import { useGetEpisode } from "../useEpisodeHooks";
 import { Drawer } from "vaul";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { motion } from "motion/react";
 import { create } from "zustand";
 import { trpc } from "@/utils/trpc";
 import { cn } from "@/lib/utils";
@@ -32,6 +33,7 @@ import { getScrollParent } from "../scrollParent";
 import {
   EpisodeTranscriptList,
   useHasTranscript,
+  SCROLL_FADE,
 } from "../EpisodeTranscript";
 
 interface EpisodeModalSheetStore {
@@ -155,8 +157,9 @@ function EpisodeSheetTopBar({
 
 function EpisodeSheetContent({ episodeId }: { episodeId: string }) {
   const episode = useGetEpisode(episodeId);
-  const { hasTracks } = useEpisodeTracks(episodeId);
+  const { data: tracks, hasTracks } = useEpisodeTracks(episodeId);
   const hasTranscript = useHasTranscript(episodeId);
+  const trackStarts = trackStartSecs(tracks);
 
   const [panel, setPanel] = useState<"tracks" | "transcript">("tracks");
   // The sheet is reused across episodes rather than remounted, so a choice
@@ -214,8 +217,10 @@ function EpisodeSheetContent({ episodeId }: { episodeId: string }) {
           {hasTracks && hasTranscript && (
             /* px-4 lines the control up with the list beneath it, which is the
                difference between a control that belongs to the panel and one
-               floating in its corner. */
-            <div className="relative shrink-0 px-4 pb-1 pt-3">
+               floating in its corner. The count rides beside the switch
+               instead of as a heading under it, so it costs no height; it is
+               the tracklist's count, so it goes when the transcript shows. */
+            <div className="relative flex shrink-0 items-center justify-between px-4 pb-2 pt-3">
               <PanelTabs
                 value={shown}
                 onChange={setPanel}
@@ -224,13 +229,29 @@ function EpisodeSheetContent({ episodeId }: { episodeId: string }) {
                   { value: "transcript", label: "Transcript" },
                 ]}
               />
+              <span
+                className={cn(
+                  "whitespace-nowrap text-xs tabular-nums text-white/70",
+                  shown !== "tracks" && "invisible",
+                )}
+              >
+                {tracks?.length} tracks
+              </span>
             </div>
           )}
-          <div className="relative min-h-0 overflow-y-auto">
+          <div className={cn("relative min-h-0 overflow-y-auto", SCROLL_FADE)}>
             {shown === "tracks" ? (
-              <EpisodeTracksList key={episodeId} episodeId={episodeId} />
+              <EpisodeTracksList
+                key={episodeId}
+                episodeId={episodeId}
+                hideHeading={hasTranscript}
+              />
             ) : (
-              <EpisodeTranscriptList key={episodeId} episodeId={episodeId} />
+              <EpisodeTranscriptList
+                key={episodeId}
+                episodeId={episodeId}
+                trackStarts={trackStarts}
+              />
             )}
           </div>
         </div>
@@ -240,22 +261,25 @@ function EpisodeSheetContent({ episodeId }: { episodeId: string }) {
   );
 }
 
+export function trackStartSecs(
+  tracks: { timestamp?: number | null }[] | undefined,
+) {
+  return (tracks ?? []).flatMap((t) => (t.timestamp ? [t.timestamp] : []));
+}
+
 /**
  * The switch between an episode's tracklist and its transcript.
  *
- * One segmented control rather than two loose pills. Two pills side by side
- * read as two unrelated buttons, and leave you working out which state you are
- * in from a colour difference; a shared trough with one filled half says
- * "these are the two options and you are in this one" before anything is read.
+ * Two separate pills with a gap, like the All Episodes / Favorites pills on
+ * the episode list, so the app has one kind of switch rather than two that
+ * almost match. Here they sit on the episode's colour rather than on white:
+ * the options are dark pills, the chosen one is white with accent text, and
+ * the white slides from one to the other on the list's spring.
  *
- * The trough is black at low opacity rather than a fixed colour because this
- * sits on the episode's own accent, pulled from its artwork — it is a
- * different hue for every episode, and darkening whatever is behind is the
- * only treatment that holds on all of them.
- *
- * The whole control lives here, container included. It used to be a single
- * pill with each surface supplying its own wrapper, which meant the spacing
- * was duplicated in two files and free to drift.
+ * Dark at low opacity rather than a fixed colour because this sits on the
+ * episode's own accent, pulled from its artwork — a different hue for every
+ * episode, and darkening whatever is behind is the only treatment that holds
+ * on all of them.
  */
 export function PanelTabs<T extends string>({
   value,
@@ -268,11 +292,10 @@ export function PanelTabs<T extends string>({
   options: { value: T; label: string }[];
   className?: string;
 }) {
+  // One per switch, so two on screen at once don't trade the white pill.
+  const layoutId = useId();
   return (
-    <div
-      className={cn("inline-flex rounded-full bg-black/30 p-0.5", className)}
-      role="group"
-    >
+    <div className={cn("inline-flex gap-1", className)} role="group">
       {options.map((option) => {
         const active = option.value === value;
         return (
@@ -281,15 +304,21 @@ export function PanelTabs<T extends string>({
             onClick={() => onChange(option.value)}
             aria-pressed={active}
             className={cn(
-              // Tall enough to be a comfortable tap target on a phone, which
-              // the old text-xs pill was not.
-              "rounded-full px-4 py-1.5 text-[13px] font-semibold transition-colors",
+              // Tall enough to be a comfortable tap target on a phone.
+              "relative rounded-full px-3.5 py-[5px] text-[13px] font-semibold transition-colors",
               active
-                ? "bg-white text-accent"
-                : "text-white/70 hover:text-white",
+                ? "text-accent"
+                : "bg-black/30 text-white/75 hover:text-white",
             )}
           >
-            {option.label}
+            {active && (
+              <motion.span
+                layoutId={layoutId}
+                className="absolute inset-0 rounded-full bg-white"
+                transition={{ type: "spring", bounce: 0.2, duration: 0.6 }}
+              />
+            )}
+            <span className="relative">{option.label}</span>
           </button>
         );
       })}
@@ -316,7 +345,17 @@ export function useEpisodeTracks(episodeId: string, enabled: boolean = true) {
   };
 }
 
-export function EpisodeTracksList({ episodeId }: { episodeId: string }) {
+export function EpisodeTracksList({
+  episodeId,
+  hideHeading = false,
+  headerAction,
+}: {
+  episodeId: string;
+  /** When a control beside the switch already says how many tracks. */
+  hideHeading?: boolean;
+  /** Something at the end of the "N Tracks" heading, like opening the transcript. */
+  headerAction?: ReactNode;
+}) {
   const progress = usePlayerProgress();
   const playerActions = usePlayerActions();
   const progressSecs = progress / 1000;
@@ -388,9 +427,12 @@ export function EpisodeTracksList({ episodeId }: { episodeId: string }) {
       <div className="py-1" />
       <div className="py-4 rounded-lg text-white relative border-accent">
         {/* <div className="absolute rounded-lg inset-0 bg-black/20"></div> */}
-        <div className="relative px-4 font-bold text-white text-lg mb-4">
-          {loadedData.length} Tracks
-        </div>
+        {!hideHeading && (
+          <div className="relative mb-4 flex items-center justify-between px-4 text-lg font-bold text-white">
+            <span>{loadedData.length} Tracks</span>
+            {headerAction}
+          </div>
+        )}
         <div className="relative space-y">
           {loadedData.map((t) => {
             const isCurrent = currentTrack?.order === t.order;

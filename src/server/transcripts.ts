@@ -46,6 +46,16 @@ export type TranscriptSegment = {
    * and on lines a reviewer typed by hand, so every reader must cope without.
    */
   words?: WordTimings;
+  /**
+   * A stretch the checks could not vouch for: the transcriber and the other
+   * listeners disagreed, or only one of them heard anything. Its words are
+   * left out rather than shown, because a wrong line looks exactly like a
+   * right one to someone reading along — so a reader sees that something is
+   * said here, and can tap to hear it, without being told something false.
+   * Consecutive unclear lines arrive as one segment covering them all, with
+   * empty text.
+   */
+  unclear?: true;
 };
 
 export type DBEpisodeTranscript = {
@@ -219,7 +229,7 @@ export async function publishTranscript(db: Db, input: PublishTranscriptInput) {
   if (!episode) throw new Error(`no episode ${input.episodeId}`);
 
   const segments = input.segments
-    .filter((s) => s.text.trim().length > 0)
+    .filter((s) => s.unclear || s.text.trim().length > 0)
     .sort((a, b) => a.start - b.start);
 
   const langCounts = new Map<string, number>();
@@ -233,7 +243,8 @@ export async function publishTranscript(db: Db, input: PublishTranscriptInput) {
 
   const doc: DBEpisodeTranscript = {
     _id: episodeId,
-    text: segments.map((s) => s.text.trim()).join(" "),
+    // Unclear stretches carry no words, so search can never land on one.
+    text: segments.filter((s) => !s.unclear).map((s) => s.text.trim()).join(" "),
     segments,
     durationS: input.durationS || episode.duration,
     episodeName: episode.name,
