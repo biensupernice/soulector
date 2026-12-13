@@ -38,6 +38,10 @@ import {
   submitEditRequests,
   updateEditRequest,
 } from "@/server/editRequests";
+import { CHECK_SIZE, getCheckSet, saveLineCheck } from "@/server/lineChecks";
+import { compareResults, getCompareSet, saveComparePick } from "@/server/modelCompare";
+import { LINE_KINDS, SPOT_SIZE, getDraft, getSpotCheckSet, listDrafts, saveSpotCheck, type LineKind } from "@/server/transcriptDrafts";
+import { getSampleSet, sampleOverview, saveSampleCheck } from "@/server/lineSamples";
 
 const ENABLE_LOCAL_SOURCE = process.env.ENABLE_LOCAL_SOURCE
   ? process.env.ENABLE_LOCAL_SOURCE.toLowerCase() === "true"
@@ -801,6 +805,7 @@ export const episodeRouter = router({
                       lang: z.string().optional(),
                       logprob: z.number().optional(),
                       words: wordTimings,
+                      unclear: z.literal(true).optional(),
                     }),
                   )
                   .min(1),
@@ -900,6 +905,7 @@ export const episodeRouter = router({
               lang: z.string().optional(),
               logprob: z.number().optional(),
               words: wordTimings,
+              unclear: z.literal(true).optional(),
             }),
           )
           .optional(),
@@ -915,6 +921,74 @@ export const episodeRouter = router({
     .query(async ({ ctx, input }) => {
       return editRequestHint(ctx.db, input.id, input.at);
     }),
+  /** A blind sample of a transcript's lines to listen to, and the verdicts so far. */
+  "admin.lineCheckSet": authenticatedProcedure
+    .input(z.object({ id: z.string(), size: z.number().int().min(1).max(200).optional() }))
+    .query(async ({ ctx, input }) => {
+      return getCheckSet(ctx.db, input.id, input.size ?? CHECK_SIZE);
+    }),
+  /** Right, wrong or not sure, for one line someone listened to. */
+  "admin.saveLineCheck": authenticatedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        key: z.string(),
+        verdict: z.enum(["right", "wrong", "unsure"]),
+        fix: z.string().max(2000).nullable().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { id, ...check } = input;
+      return saveLineCheck(ctx.db, id, check);
+    }),
+  /** Transcripts in progress, each with what the checks so far add up to. */
+  "admin.drafts": authenticatedProcedure.query(async ({ ctx }) => listDrafts(ctx.db)),
+  "admin.draft": authenticatedProcedure
+    .input(z.object({ id: z.string() }))
+    .query(async ({ ctx, input }) => getDraft(ctx.db, input.id)),
+  /** A few song lines from a draft to listen to, and the verdicts so far. */
+  "admin.spotCheckSet": authenticatedProcedure
+    .input(z.object({ id: z.string(), size: z.number().int().min(1).max(200).optional() }))
+    .query(async ({ ctx, input }) => getSpotCheckSet(ctx.db, input.id, input.size ?? SPOT_SIZE)),
+  "admin.saveSpotCheck": authenticatedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        key: z.string(),
+        verdict: z.enum(["right", "wrong", "unsure"]),
+        fix: z.string().max(2000).nullable().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { id, ...check } = input;
+      return saveSpotCheck(ctx.db, id, check);
+    }),
+  /** Each kind of line, how many there are, and how often sampling found them wrong. */
+  "admin.sampleOverview": authenticatedProcedure.query(async ({ ctx }) => sampleOverview(ctx.db)),
+  "admin.sampleSet": authenticatedProcedure
+    .input(z.object({ kind: z.enum(LINE_KINDS as [LineKind, ...LineKind[]]), episodeId: z.string().optional() }))
+    .query(async ({ ctx, input }) => getSampleSet(ctx.db, input.kind, input.episodeId)),
+  "admin.saveSampleCheck": authenticatedProcedure
+    .input(
+      z.object({
+        kind: z.enum(LINE_KINDS as [LineKind, ...LineKind[]]),
+        episodeId: z.string(),
+        key: z.string(),
+        verdict: z.enum(["right", "wrong", "unsure"]),
+        fix: z.string().max(2000).nullable().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => saveSampleCheck(ctx.db, input)),
+  /** A blind, by-ear comparison of speech models: the items and the picks so far. */
+  "admin.compareSet": authenticatedProcedure
+    .input(z.object({ set: z.string() }))
+    .query(async ({ ctx, input }) => getCompareSet(ctx.db, input.set)),
+  "admin.compareResults": authenticatedProcedure
+    .input(z.object({ set: z.string() }))
+    .query(async ({ ctx, input }) => compareResults(ctx.db, input.set)),
+  "admin.saveComparePick": authenticatedProcedure
+    .input(z.object({ id: z.string(), pick: z.union([z.number().int().min(0), z.enum(["none", "unsure"])]) }))
+    .mutation(async ({ ctx, input }) => saveComparePick(ctx.db, input.id, input.pick)),
   "admin.applyEditRequest": authenticatedProcedure
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {

@@ -25,6 +25,7 @@ import {
   Tone,
   timeAgo,
 } from "./AdminChrome";
+import { CheckLines } from "./CheckLines";
 
 /**
  * Reviewing proposed changes to episodes.
@@ -80,9 +81,18 @@ export function EditRequestsScreen() {
   const go = (query: Record<string, string>) =>
     router.push({ pathname: router.pathname, query }, undefined, { shallow: true });
 
+  if (changeId && router.query.check === "1") {
+    const back: Record<string, string> = batchId
+      ? { batch: batchId, change: changeId }
+      : { change: changeId };
+    return <CheckLines id={changeId} onDone={() => go(back)} />;
+  }
   if (changeId) {
     return (
       <ChangeView
+        onCheck={() =>
+          go(batchId ? { batch: batchId, change: changeId, check: "1" } : { change: changeId, check: "1" })
+        }
         id={changeId}
         backLabel={batchId ? "Batch" : "All changes"}
         onBack={() => go(batchId ? { batch: batchId } : { review: "1" })}
@@ -612,7 +622,7 @@ function SpokenWords({
 }
 
 const TRANSPORT_BUTTON =
-  "rounded-lg border border-gray-200 bg-white px-1.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40";
+  "min-h-11 min-w-11 rounded-lg border border-gray-200 bg-white px-1.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40 sm:min-h-0 sm:min-w-0";
 
 /**
  * Play, pause, where the audio is, and a few seconds either way. It lives in
@@ -676,10 +686,12 @@ function ChangeView({
   id,
   onBack,
   backLabel,
+  onCheck,
 }: {
   id: string;
   onBack: () => void;
   backLabel: string;
+  onCheck: () => void;
 }) {
   const utils = trpc.useUtils();
   const request = trpc["admin.editRequest"].useQuery(
@@ -960,6 +972,8 @@ function ChangeView({
           a rate-limited call to SoundCloud, so it must not run on page open. */}
       {audio.element ? <AudioPlayer {...audio.element} /> : null}
 
+      {data.proposal.kind === "transcript" ? <CheckEntry id={id} onCheck={onCheck} /> : null}
+
       <Card>
         {/* The first thing to settle is what this would do to the episode as
             it stands, because "adds" and "replaces" want completely different
@@ -1137,7 +1151,13 @@ function ChangeView({
                       <span className="w-3 shrink-0" />
                     )}
 
-                    {editing === line.key ? (
+                    {line.unclear ? (
+                      // No words to edit: the checks couldn't agree on them,
+                      // and readers see "[unclear]" here. Play it, or cut it.
+                      <span className="min-w-0 flex-1 text-sm italic leading-relaxed text-gray-400">
+                        [unclear]
+                      </span>
+                    ) : editing === line.key ? (
                       <div className="min-w-0 flex-1">
                         <input
                           ref={editRef}
@@ -1244,7 +1264,9 @@ function ChangeView({
                         void audio.playFrom(line.start);
                       }}
                       className={cn(
-                        "shrink-0 self-center px-0.5 text-xs",
+                        // 44pt on a phone, as Apple asks of anything tapped;
+                        // the pointer-sized original on a desk.
+                        "-my-2 flex h-11 w-9 shrink-0 items-center justify-center self-center text-xs sm:my-0 sm:h-auto sm:w-auto sm:px-0.5",
                         isPlayingLine
                           ? "text-sky-600"
                           : "text-gray-300 hover:text-gray-900",
@@ -1265,7 +1287,7 @@ function ChangeView({
 
                     <button
                       onClick={() => toggleCut(line.key)}
-                      className="shrink-0 px-1 text-sm text-gray-300 hover:text-rose-600"
+                      className="-my-2 flex h-11 w-9 shrink-0 items-center justify-center text-sm text-gray-300 hover:text-rose-600 sm:my-0 sm:h-auto sm:w-auto sm:px-1"
                       title={isCut ? "keep this line" : "cut this line"}
                     >
                       {isCut ? "↩" : "×"}
@@ -1321,6 +1343,45 @@ function ChangeView({
         </div>
       </div>
     </AdminPage>
+  );
+}
+
+/**
+ * The way into checking a transcript by ear, and what the check found so far.
+ *
+ * First on the page, because on a phone it is the thing to do here: the line
+ * editor below is for fixing, and a fix is only worth making once the ear has
+ * said the machine got something wrong.
+ */
+function CheckEntry({ id, onCheck }: { id: string; onCheck: () => void }) {
+  const set = trpc["admin.lineCheckSet"].useQuery({ id }, { refetchOnWindowFocus: false });
+  const total = set.data?.lines.length ?? 0;
+  const checks = set.data?.checks ?? [];
+  const wrong = checks.filter((c) => c.verdict === "wrong").length;
+  const done = total > 0 && checks.length >= total;
+
+  return (
+    <Card>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <h2 className="text-[17px] font-semibold">Check by ear</h2>
+          <p className="mt-0.5 text-sm text-gray-500">
+            {done
+              ? `${wrong} of ${checks.length} lines were wrong.`
+              : checks.length
+                ? `${checks.length} of ${total} lines checked.`
+                : `Listen to ${total || 30} lines and say if each is right. About five minutes.`}
+          </p>
+        </div>
+        <button
+          onClick={onCheck}
+          disabled={set.isPending || total === 0}
+          className="h-11 shrink-0 rounded-xl bg-gray-900 px-5 text-[15px] font-semibold text-white active:bg-gray-700 disabled:opacity-40"
+        >
+          {done ? "See results" : checks.length ? "Continue" : "Start checking"}
+        </button>
+      </div>
+    </Card>
   );
 }
 

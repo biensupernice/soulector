@@ -16,6 +16,10 @@ import {
   timeAgo,
 } from "./AdminChrome";
 import { EditRequestsScreen } from "./EditRequests";
+import { DraftList, DraftView } from "./Drafts";
+import { CheckLines } from "./CheckLines";
+import { CompareLines } from "./CompareLines";
+import { LineKinds } from "./LineKinds";
 
 /**
  * The admin screen: where the catalogue stands, and what to do about it.
@@ -83,6 +87,29 @@ export function AdminScreen({ onSignOut }: { onSignOut: () => void }) {
   // panel of evidence hanging off it, and it was never going to fit in a card
   // on a dashboard.
   if (inReview) return <EditRequestsScreen />;
+
+  const go = (query: Record<string, string>) =>
+    router.push({ pathname: router.pathname, query }, undefined, { shallow: true });
+  if (typeof router.query.compare === "string") {
+    return <CompareLines set={router.query.compare} onDone={() => go({ drafts: "1" })} />;
+  }
+  if (router.query.kinds === "1") {
+    return <LineKinds onHear={(kind) => go({ sample: kind })} onBack={() => go({ drafts: "1" })} />;
+  }
+  if (typeof router.query.sample === "string") {
+    return <CheckLines kind="sample" id={router.query.sample} onDone={() => go({ kinds: "1" })} />;
+  }
+  if (typeof router.query.spot === "string") {
+    const id = router.query.spot;
+    return <CheckLines kind="draft" id={id} onDone={() => go({ draft: id })} />;
+  }
+  if (typeof router.query.draft === "string") {
+    const id = router.query.draft;
+    return <DraftView id={id} onBack={() => go({ drafts: "1" })} onSpotCheck={() => go({ spot: id })} />;
+  }
+  if (router.query.drafts === "1") {
+    return <DraftList onOpen={(id) => go({ draft: id })} onKinds={() => go({ kinds: "1" })} onBack={() => go({})} />;
+  }
 
   return <Dashboard onSignOut={onSignOut} />;
 }
@@ -211,6 +238,16 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
               progress={{ done: totalTranscripts, total: totalEpisodes }}
               tone={totalTranscripts > 0 ? "good" : "neutral"}
               detail="Made on the pipeline machine, published by reviewing a change."
+              action={
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    router.push({ pathname: router.pathname, query: { drafts: "1" } }, undefined, { shallow: true })
+                  }
+                >
+                  In progress
+                </Button>
+              }
             />
 
             <StatCard

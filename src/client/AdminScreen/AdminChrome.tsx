@@ -45,11 +45,13 @@ export function AdminPage({
               {back.label}
             </button>
           ) : null}
-          <div className="flex items-start justify-between gap-3">
+          {/* On a phone the actions drop under the title rather than squeeze
+              it to a few letters: a title cut to "Soulecti…" names nothing. */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
             <div className="min-w-0">
               <h1
                 className={cn(
-                  "truncate font-bold tracking-tight",
+                  "line-clamp-2 font-bold tracking-tight sm:truncate",
                   back ? "text-lg" : "text-2xl",
                 )}
               >
@@ -59,7 +61,7 @@ export function AdminPage({
                 <div className="mt-0.5 text-sm text-gray-500">{subtitle}</div>
               ) : null}
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               {actions}
               {onSignOut ? (
                 <button

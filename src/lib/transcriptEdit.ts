@@ -18,6 +18,8 @@ export type TranscriptLine = {
   lang?: string;
   logprob?: number;
   words?: WordTimings;
+  /** A stretch the checks couldn't vouch for: no words, shown as "[unclear]". */
+  unclear?: true;
 };
 
 function check(ok: boolean, what: string): void {

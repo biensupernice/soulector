@@ -423,7 +423,7 @@ export async function updateEditRequest(
     set.proposal = {
       ...request.proposal,
       segments: patch.segments
-        .filter((s) => s.text.trim().length > 0)
+        .filter((s) => s.unclear || s.text.trim().length > 0)
         .sort((a, b) => a.start - b.start),
     };
     set.edited = true;
