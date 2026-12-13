@@ -1,6 +1,6 @@
 import * as trpc from "@trpc/server";
 import * as trpcNext from "@trpc/server/adapters/next";
-import { isAdminRequest } from "./admin-login";
+import { isAdminRequest, whyNotAdmin } from "./admin-login";
 import { createDbConnection } from "./db";
 
 // eslint-disable-next-line @typescript-eslint/no-empty-interface
@@ -18,6 +18,7 @@ export async function createContextInner(_opts: CreateContextOptions) {
   return {
     db,
     isAuthenticated: _opts.isAuthenticated || false,
+    authProblem: undefined as string | undefined,
   };
 }
 
@@ -35,5 +36,9 @@ export async function createContext(
   const db = await createDbConnection();
   const isAuthenticated = await isAdminRequest(db, opts.req.headers);
 
-  return { db, isAuthenticated };
+  const authProblem = isAuthenticated
+    ? undefined
+    : whyNotAdmin(opts.req.headers);
+
+  return { db, isAuthenticated, authProblem };
 }

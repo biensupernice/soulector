@@ -123,6 +123,21 @@ export async function isAdminRequest(
   );
 }
 
+/**
+ * Why a request that failed isAdminRequest was turned away, worded for whoever
+ * reads the 401: a person in /admin or a script's log. Expired sessions are
+ * deleted by a TTL index, so an expired cookie looks the same as a signed-out one.
+ */
+export function whyNotAdmin(headers: { authorization?: string; cookie?: string }) {
+  if (readSessionToken(headers.cookie)) {
+    return `The ${SESSION_COOKIE} session has expired (they last ${SESSION_DAYS} days) or was signed out. Sign in again, or make a new one with scripts/admin-sign-in-link.mjs.`;
+  }
+  if (headers.authorization?.startsWith("Basic ")) {
+    return "That admin login is wrong. Basic auth checks the login stored in the database (scripts/set-admin-login.mjs).";
+  }
+  return "Not signed in. Sign in at /admin, or send a session cookie made with scripts/admin-sign-in-link.mjs.";
+}
+
 export async function startSession(db: Db) {
   const token = randomBytes(32).toString("base64url");
   const now = new Date();

@@ -188,7 +188,7 @@ const authenticatedProcedure = t.procedure.use(async ({ ctx, next }) => {
   if (!ctx.isAuthenticated) {
     throw new TRPCError({
       code: "UNAUTHORIZED",
-      message: "Authentication required for internal procedures",
+      message: ctx.authProblem ?? "Authentication required for internal procedures",
     });
   }
   return next({
