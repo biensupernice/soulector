@@ -23,3 +23,17 @@ export function useEpisodeAlbumArtColors() {
     }
   }, [data]);
 }
+
+/**
+ * One episode's accent, as a value for the `--accent` variable, for a surface
+ * that belongs to that episode rather than to whatever is playing.
+ */
+export function useEpisodeAccent(episodeId: string) {
+  const { data } = trpc["episode.getAccentColor"].useQuery(
+    { episodeId },
+    { refetchOnWindowFocus: false, refetchOnReconnect: false },
+  );
+  if (!data) return undefined;
+  const [h, s, l] = data.hsl;
+  return `${h * 360} ${s * 100}% ${l * 100}%`;
+}

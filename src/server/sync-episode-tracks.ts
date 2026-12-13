@@ -124,21 +124,36 @@ export async function syncSoulectionEpisodeTracks(
   const supabaseEpisodes = await supabaseFetch<SupabaseEpisode[]>(
     "episodes?select=id,title&order=title&limit=1000",
   );
-  const sourceByShowNumber = new Map<number, SupabaseEpisode>();
+  // Show numbers usually line up between SoundCloud and radio.soulection.com,
+  // but not always: the ESTA. takeover is #742 on SoundCloud and a second #743
+  // on radio.soulection.com. When a number is used twice there, picking one
+  // would quietly attach the wrong tracklist, so those are left for a person.
+  const sourcesByShowNumber = new Map<number, SupabaseEpisode[]>();
   for (const sourceEpisode of supabaseEpisodes) {
     const showNumber = extractShowNumber(sourceEpisode.title);
-    if (showNumber !== null) sourceByShowNumber.set(showNumber, sourceEpisode);
+    if (showNumber === null) continue;
+    const sources = sourcesByShowNumber.get(showNumber) ?? [];
+    sources.push(sourceEpisode);
+    sourcesByShowNumber.set(showNumber, sources);
   }
 
   for (const { episode, showNumber } of batch) {
-    const source = sourceByShowNumber.get(showNumber);
-    if (!source) {
+    const sources = sourcesByShowNumber.get(showNumber) ?? [];
+    if (sources.length === 0) {
       skipped.push({
         episodeName: episode.name,
         reason: "not on radio.soulection.com",
       });
       continue;
     }
+    if (sources.length > 1) {
+      skipped.push({
+        episodeName: episode.name,
+        reason: `#${showNumber} is used ${sources.length} times on radio.soulection.com`,
+      });
+      continue;
+    }
+    const source = sources[0];
 
     const rows = await supabaseFetch<SupabaseEpisodeSong[]>(
       `episode_songs?episode_id=eq.${source.id}` +

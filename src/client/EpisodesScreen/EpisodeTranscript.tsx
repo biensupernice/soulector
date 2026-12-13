@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { trpc } from "@/utils/trpc";
 import { cn } from "@/lib/utils";
 import { formatTimeSecs } from "../helpers";
-import { usePlayerActions, usePlayerProgress } from "./PlayerStore";
+import { useEpisodePlayhead } from "./useEpisodesScreenState";
 import { getScrollParent } from "./scrollParent";
 import { wordStarts, wordsSpokenBy } from "@/lib/transcriptWords";
 import type { WordTimings } from "@/lib/transcriptWords";
@@ -318,8 +318,10 @@ export function EpisodeTranscriptList({
   /** Seconds at which each track starts, to leave a gap where songs change. */
   trackStarts?: number[];
 }) {
-  const progress = usePlayerProgress();
-  const playerActions = usePlayerActions();
+  // Follows only its own episode: on desktop a panel can be open on a set
+  // that isn't playing, and that one shouldn't light up someone else's lines.
+  const { progressMs, seekTo } = useEpisodePlayhead(episodeId);
+  const atSecs = progressMs === null ? -1 : progressMs / 1000;
   const { data, loaded } = useEpisodeTranscript(episodeId);
 
   const segments = loaded && data ? data.segments : [];
@@ -330,8 +332,8 @@ export function EpisodeTranscriptList({
   );
   const firstTrackStart = trackStarts.length ? Math.min(...trackStarts) : undefined;
   const currentIndex = useMemo(
-    () => currentLineIndex(segments, progress / 1000),
-    [segments, progress],
+    () => currentLineIndex(segments, atSecs),
+    [segments, atSecs],
   );
 
   const currentRef = useRef<HTMLButtonElement | null>(null);
@@ -403,7 +405,7 @@ export function EpisodeTranscriptList({
           <button
             key={`${segment.start}-${i}`}
             ref={isCurrent ? currentRef : undefined}
-            onClick={() => playerActions.setCuePosition(segment.start * 1000)}
+            onClick={() => seekTo(segment.start)}
             className={cn(
               "block w-full text-left focus:outline-none",
               // What has been said is near-white, what is still to come is
@@ -436,11 +438,11 @@ export function EpisodeTranscriptList({
                 isCurrent={isCurrent}
                 isPast={isPast}
                 isMusic={isMusic}
-                atSecs={progress / 1000}
+                atSecs={atSecs}
                 big={big}
               />
             ) : isCurrent ? (
-              <SpokenWords segment={segment} atSecs={progress / 1000} />
+              <SpokenWords segment={segment} atSecs={atSecs} />
             ) : (
               segment.text
             )}
