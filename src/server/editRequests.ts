@@ -5,6 +5,7 @@ import {
   searchTranscripts,
   transcriptsCollection,
 } from "@/server/transcripts";
+import { TranscriptChecks, timeline } from "@/lib/transcriptChecks";
 
 /**
  * Proposed changes to an episode, waiting for someone to look at them.
@@ -68,7 +69,24 @@ export type SharedAudioSpan = {
 
 export type EditEvidence = {
   sharedAudio?: SharedAudioSpan[];
+  /** What the cross-checks found: the case for publishing (lib/transcriptChecks). */
+  checks?: TranscriptChecks;
 };
+
+/** Slices in a stored timeline: about a minute each on a two-hour show. */
+const TIMELINE_SLOTS = 120;
+
+/** Evidence with its timeline drawn from the segments as they now stand. */
+function withTimeline(evidence: EditEvidence, proposal: EditProposal): EditEvidence {
+  if (!evidence.checks) return evidence;
+  return {
+    ...evidence,
+    checks: {
+      ...evidence.checks,
+      timeline: timeline(proposal.segments, proposal.durationS, TIMELINE_SLOTS),
+    },
+  };
+}
 
 export type DBEditRequest = {
   _id: ObjectId;
@@ -90,6 +108,8 @@ export type DBEditRequest = {
   updatedAt: Date;
   decidedAt?: Date;
   applied?: { at: Date; revision: number; segments: number };
+  /** Open, but kept out of "publish all" until a reviewer lets it go. */
+  held?: true;
 };
 
 const COLLECTION = "episodeEditRequests";
@@ -155,7 +175,7 @@ export async function submitEditRequests(
       status: "open",
       proposal: r.proposal,
       edited: false,
-      evidence: r.evidence ?? {},
+      evidence: withTimeline(r.evidence ?? {}, r.proposal),
       note: r.note ?? "",
       source,
       submittedAt: now,
@@ -426,6 +446,7 @@ export async function updateEditRequest(
         .filter((s) => s.unclear || s.text.trim().length > 0)
         .sort((a, b) => a.start - b.start),
     };
+    set.evidence = withTimeline(request.evidence, set.proposal);
     set.edited = true;
   }
   if (patch.note !== undefined) set.note = patch.note.slice(0, 2000);
@@ -495,6 +516,85 @@ export async function applyBatch(db: Db, batchId: string) {
     }
   }
   return { batchId, applied: applied.length, failed };
+}
+
+/**
+ * Every transcript waiting to be published, for the review queue: what backs
+ * each one, without its lines. The timeline drawn on submit is what lets the
+ * queue show where each episode holds up without loading 30 MB of lines.
+ */
+const showNumber = (name: string) => Number(/#(\d+)/.exec(name)?.[1] ?? 0);
+
+export async function listTranscriptQueue(db: Db) {
+  const rows = await editRequestsCollection(db)
+    .find(
+      { kind: "transcript", status: "open" },
+      {
+        projection: {
+          episodeId: 1,
+          episodeName: 1,
+          batchId: 1,
+          submittedAt: 1,
+          held: 1,
+          edited: 1,
+          "proposal.durationS": 1,
+          "evidence.checks": 1,
+        },
+      },
+    )
+    .toArray();
+  const live = await transcriptsCollection(db)
+    .find({ _id: { $in: rows.map((r) => r.episodeId) } }, { projection: { revision: 1 } })
+    .toArray();
+  const liveIds = new Set(live.map((t) => t._id.toString()));
+  return rows
+    .map((r) => ({
+      id: r._id.toString(),
+      episodeId: r.episodeId.toString(),
+      episodeName: r.episodeName,
+      durationS: r.proposal.durationS,
+      submittedAt: r.submittedAt.toISOString(),
+      held: !!r.held,
+      edited: r.edited,
+      replacesLive: liveIds.has(r.episodeId.toString()),
+      checks: r.evidence.checks ?? null,
+    }))
+    // Newest show first, by its number: names differ in prefix over the years
+    // ("Soulection Radio Show #630", "Show #737 | …"), so the text won't do.
+    .sort((a, b) => showNumber(b.episodeName) - showNumber(a.episodeName));
+}
+
+export async function setHeld(db: Db, id: string, held: boolean) {
+  await editRequestsCollection(db).updateOne(
+    { _id: new ObjectId(id), status: "open" },
+    held ? { $set: { held: true, updatedAt: new Date() } } : { $unset: { held: "" }, $set: { updatedAt: new Date() } },
+  );
+  return { id, held };
+}
+
+/**
+ * Apply a handful of requests by id. The client sends "publish all" a few at
+ * a time, so no one call outlives a serverless timeout and the screen can say
+ * how far it has got. Held requests are skipped: holding one is exactly a
+ * request to leave it out.
+ */
+export async function applyRequests(db: Db, ids: string[]) {
+  const applied: string[] = [];
+  const failed: { id: string; error: string }[] = [];
+  for (const id of ids) {
+    try {
+      const r = await editRequestsCollection(db).findOne(
+        { _id: new ObjectId(id) },
+        { projection: { held: 1 } },
+      );
+      if (r?.held) throw new Error("held");
+      await applyEditRequest(db, id);
+      applied.push(id);
+    } catch (err) {
+      failed.push({ id, error: String((err as Error).message ?? err) });
+    }
+  }
+  return { applied, failed };
 }
 
 // ---------------------------------------------------------------------------

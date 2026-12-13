@@ -1,4 +1,5 @@
 import { Db, ObjectId, WithId } from "mongodb";
+import type { Backing } from "@/lib/transcriptChecks";
 import { HIDDEN_COLLECTIVES } from "@/lib/collectives";
 import type { WordTimings } from "@/lib/transcriptWords";
 
@@ -56,6 +57,12 @@ export type TranscriptSegment = {
    * empty text.
    */
   unclear?: true;
+  /**
+   * What vouched for a shown line: the published lyrics, or a second model
+   * that heard the same words. Carried while a transcript is under review,
+   * where it is the case for publishing it; left out of what is published.
+   */
+  backed?: Backing;
 };
 
 export type DBEpisodeTranscript = {
@@ -239,7 +246,8 @@ export async function publishTranscript(db: Db, input: PublishTranscriptInput) {
 
   const segments = input.segments
     .filter((s) => s.unclear || s.text.trim().length > 0)
-    .sort((a, b) => a.start - b.start);
+    .sort((a, b) => a.start - b.start)
+    .map(({ backed: _backed, ...s }) => s);
 
   const langCounts = new Map<string, number>();
   for (const s of segments) if (s.lang) langCounts.set(s.lang, (langCounts.get(s.lang) ?? 0) + 1);
