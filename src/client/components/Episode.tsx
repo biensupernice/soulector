@@ -14,8 +14,16 @@ import { usePlayerPlaying } from "../EpisodesScreen/PlayerStore";
 import { EpisodeProjection } from "@/server/router";
 import {
   EpisodeTracksList,
+  trackStartSecs,
   useEpisodeTracks,
 } from "../EpisodesScreen/EpisodeModalSheet";
+import { Cross2Icon } from "@radix-ui/react-icons";
+import { cn } from "@/lib/utils";
+import {
+  EpisodeTranscriptList,
+  SCROLL_FADE,
+  useHasTranscript,
+} from "../EpisodesScreen/EpisodeTranscript";
 import { trpc } from "@/utils/trpc";
 import { AnimatePresence, motion } from "motion/react";
 import { useMedia } from "../infra/useMedia";
@@ -215,9 +223,10 @@ function TracksToggle({
 }
 
 /**
- * The set's cue sheet, laid out under the row it belongs to.
+ * The set's cue sheet, laid out under the row it belongs to, with its
+ * transcript as a card that slides in beside it when asked for.
  *
- * Desktop only — on a phone the same list is already in the sheet. It used to
+ * Desktop only — on a phone both are already in the sheet. It used to
  * be hidden with a class, which still built the whole ~600-node tracklist a
  * second time on every tap, so it asks the viewport instead. The question is
  * asked here rather than in the row because only the open row should be
@@ -230,7 +239,15 @@ function EpisodeTracksPanel({ episodeId }: { episodeId: string }) {
   const accent = useEpisodeAccent(episodeId);
   // Open only once the tracks are here. Opening first sprang the panel open
   // onto nothing, then it snapped to full height when they arrived.
-  const { loaded } = useEpisodeTracks(episodeId);
+  const { data: tracks, loaded } = useEpisodeTracks(episodeId);
+  const hasTranscript = useHasTranscript(episodeId);
+
+  // The tracklist is the panel, as it always was; the transcript is a card
+  // that slides in beside it when asked for, and goes away again with its own
+  // close. No switch: on a wide screen there is room for both at once. Each
+  // row owns its own panel, so there is nothing to reset between episodes.
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const showTranscript = hasTranscript && transcriptOpen;
 
   if (!isWideScreen || !loaded) {
     return null;
@@ -247,9 +264,56 @@ function EpisodeTracksPanel({ episodeId }: { episodeId: string }) {
       }
       // The colour is worked out from the artwork on the server and can land
       // after the panel opens, so it fades in rather than snapping.
-      className="relative flex max-h-[calc(100vh*0.6)] items-stretch origin-top overflow-y-auto rounded-lg bg-accent transition-[background-color] duration-500"
+      className="relative flex max-h-[calc(100vh*0.6)] flex-col origin-top overflow-hidden rounded-lg bg-accent transition-[background-color] duration-500"
     >
-      <EpisodeTracksList episodeId={episodeId} />
+      <div
+        className={cn(
+          "grid min-h-0 flex-1",
+          showTranscript && "h-[calc(100vh*0.6)] gap-1.5 pr-3",
+        )}
+        style={{
+          gridTemplateColumns: showTranscript
+            ? "minmax(0,1fr) minmax(0,1.7fr)"
+            : "minmax(0,1fr) 0fr",
+        }}
+      >
+        <div className="relative min-h-0 overflow-y-auto">
+          <EpisodeTracksList
+            episodeId={episodeId}
+            headerAction={
+              hasTranscript && !showTranscript ? (
+                <button
+                  onClick={() => setTranscriptOpen(true)}
+                  className="-my-1 rounded-md px-2 py-1 text-[13px] font-semibold text-white/65 hover:bg-white/10 hover:text-white focus:outline-none"
+                >
+                  Transcript ›
+                </button>
+              ) : null
+            }
+          />
+        </div>
+        {showTranscript && (
+          <div className="my-3 flex min-h-0 flex-col rounded-lg bg-white/15 animate-in fade-in slide-in-from-right-4 duration-300">
+            <div className="flex shrink-0 items-center justify-between pb-1 pl-7 pr-2 pt-2">
+              <div className="text-[15px] font-bold text-white">Transcript</div>
+              <button
+                onClick={() => setTranscriptOpen(false)}
+                aria-label="Close transcript"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-black/25 text-white hover:bg-black/40 focus:outline-none"
+              >
+                <Cross2Icon />
+              </button>
+            </div>
+            <div className={cn("relative min-h-0 flex-1 overflow-y-auto", SCROLL_FADE)}>
+              <EpisodeTranscriptList
+                episodeId={episodeId}
+                size="lg"
+                trackStarts={trackStartSecs(tracks)}
+              />
+            </div>
+          </div>
+        )}
+      </div>
     </motion.div>
   );
 }

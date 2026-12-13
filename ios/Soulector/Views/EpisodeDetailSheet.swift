@@ -30,6 +30,10 @@ struct EpisodeDetailSheet: View {
     /// Which episode `detailTracks`/`episodeAccent` were loaded for.
     @State private var loadedEpisodeId: String?
     @State private var showActions = false
+    /// The episode's transcript, when it has one. Its arrival is what puts the
+    /// Tracks / Transcript switch over the tracklist.
+    @State private var transcript: EpisodeTranscript?
+    @State private var panelTab: PanelTab = .tracks
     private var tracks: [EpisodeTrack] { detailTracks }
     private var isLoadingTracks: Bool { isLoadingDetailTracks }
     private var isFavorite: Bool { favoritesStore.isFavorite(episode.id) }
@@ -114,6 +118,8 @@ struct EpisodeDetailSheet: View {
                 loadedEpisodeId = episode.id
                 detailTracks = []
                 episodeAccent = nil
+                transcript = nil
+                panelTab = .tracks
             }
 
             // Reuse already-loaded data if this is the current episode
@@ -141,6 +147,12 @@ struct EpisodeDetailSheet: View {
                 isLoadingDetailTracks = true
                 detailTracks = (try? await APIClient.shared.fetchTracks(episodeId: episode.id)) ?? []
                 isLoadingDetailTracks = false
+            }
+
+            // Fetched after the tracklist: a transcript only ever sits beside
+            // one, and the switch appears when it lands.
+            if let fetched = try? await APIClient.shared.fetchTranscript(episodeId: episode.id) {
+                transcript = fetched
             }
         }
     }
@@ -373,8 +385,51 @@ struct EpisodeDetailSheet: View {
         }
     }
 
-    /// Tracklist in a translucent panel (web: bg-black/20).
+    /// Tracklist in a translucent panel (web: bg-black/20). With a transcript,
+    /// the panel gains a switch between the two, and the track count moves
+    /// beside it as a caption.
     private var tracklistPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if transcript != nil {
+                HStack(alignment: .center) {
+                    PanelTabs(selection: $panelTab, accent: accentBackground)
+                    Spacer(minLength: 8)
+                    Text("\(tracks.count) tracks")
+                        .font(.app(size: 13, weight: .medium))
+                        .foregroundColor(fg.opacity(0.7))
+                        // Kept in the layout on the other tab, so the switch
+                        // doesn't shift when it goes.
+                        .opacity(panelTab == .tracks ? 1 : 0)
+                        .accessibilityHidden(panelTab != .tracks)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 8)
+            }
+
+            if panelTab == .transcript, let transcript {
+                TranscriptView(
+                    segments: transcript.segments,
+                    trackStarts: tracks.compactMap { $0.timestamp.map(Double.init) },
+                    episode: episode,
+                    onSeek: { seconds in
+                        if playerStore.currentEpisode?.id == episode.id {
+                            playerStore.seek(to: seconds)
+                        } else {
+                            Task { await playerStore.play(episode: episode, startingAt: seconds) }
+                        }
+                    }
+                )
+                .frame(height: min(UIScreen.main.bounds.height * 0.62, 560))
+            } else {
+                tracklistView
+            }
+        }
+        .background(Color.black.opacity(0.2))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var tracklistView: some View {
         TracklistView(
             tracks: tracks,
             episode: episode,
@@ -394,10 +449,9 @@ struct EpisodeDetailSheet: View {
                 // for this sheet to go before it can push anything.
                 journey.pending = TrackAppearance(episode: episode, track: track)
                 dismiss()
-            }
+            },
+            showsHeading: transcript == nil
         )
-        .background(Color.black.opacity(0.2))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private var downloadState: DownloadState {
@@ -584,6 +638,8 @@ struct TracklistView: View {
     /// does (leave the radio, tell the sheet underneath where we went).
     let onPlay: (EpisodeTrack) -> Void
     let onOpenConnections: (EpisodeTrack) -> Void
+    /// Off when the panel's switch row already says how many tracks there are.
+    var showsHeading = true
     @EnvironmentObject var playerStore: PlayerStore
 
     private var currentTrack: EpisodeTrack? {
@@ -593,12 +649,14 @@ struct TracklistView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("\(tracks.count) Tracks")
-                .font(.app(size: 18, weight: .bold))
-                .foregroundColor(textColor)
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 12)
+            if showsHeading {
+                Text("\(tracks.count) Tracks")
+                    .font(.app(size: 18, weight: .bold))
+                    .foregroundColor(textColor)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 12)
+            }
 
             ForEach(tracks) { track in
                 let isCurrent = currentTrack?.id == track.id
@@ -850,5 +908,272 @@ private struct OnDeckPanel: View {
         guard !isTransitioning else { return "NOW" }
         let seconds = Int(remaining.rounded())
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+// MARK: - Transcript
+
+enum PanelTab: CaseIterable, Identifiable {
+    case tracks, transcript
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .tracks: return "Tracks"
+        case .transcript: return "Transcript"
+        }
+    }
+}
+
+/// Tracks / Transcript. Two compact dark pills; the chosen one is white with
+/// the episode's colour for its text, and the white slides between them —
+/// the same switch the web sheet uses.
+private struct PanelTabs: View {
+    @Binding var selection: PanelTab
+    let accent: Color
+    @Namespace private var pill
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(PanelTab.allCases) { tab in
+                let isOn = selection == tab
+                Button {
+                    guard !isOn else { return }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) {
+                        selection = tab
+                    }
+                } label: {
+                    Text(tab.title)
+                        .font(.app(size: 13, weight: .semibold))
+                        .foregroundColor(isOn ? accent : .white.opacity(0.75))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background {
+                            if isOn {
+                                Capsule()
+                                    .fill(Color.white)
+                                    .matchedGeometryEffect(id: "pill", in: pill)
+                            } else {
+                                Capsule().fill(Color.black.opacity(0.3))
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+    }
+}
+
+/// Reading along with an episode, like lyrics: what has been said is
+/// near-white, what is still to come is dim, and the line being said lights
+/// word by word. A song starting gets a little space above its first line and
+/// nothing louder — the tracklist already says what it is.
+///
+/// Mirrors `EpisodeTranscriptList` on the web.
+struct TranscriptView: View {
+    let segments: [TranscriptSegment]
+    let episode: Episode
+    let onSeek: (Double) -> Void
+    @EnvironmentObject var playerStore: PlayerStore
+
+    /// Lines that open a new song, and when the first track starts.
+    private let songStarts: Set<Int>
+    private let firstTrackStart: Double?
+
+    /// A touch of the list buys a few seconds of being left alone, so
+    /// scrolling back to re-read something isn't fought by the follow.
+    @State private var userScrolledAt = Date.distantPast
+    @State private var hasCentered = false
+
+    /// An unclear stretch this long, inside the tracklist, is a song with no
+    /// lyrics to check against, and reads as music rather than "[unclear]".
+    private static let musicFromSeconds: Double = 10
+
+    init(
+        segments: [TranscriptSegment],
+        trackStarts: [Double],
+        episode: Episode,
+        onSeek: @escaping (Double) -> Void
+    ) {
+        self.segments = segments
+        self.episode = episode
+        self.onSeek = onSeek
+        let starts = trackStarts.sorted()
+        firstTrackStart = starts.first
+        var out = Set<Int>()
+        var i = 0
+        for t in starts {
+            while i < segments.count && segments[i].start < t { i += 1 }
+            // A track starting before the first line needs no space above it.
+            if i > 0 && i < segments.count { out.insert(i) }
+        }
+        songStarts = out
+    }
+
+    private var now: Double? {
+        playerStore.currentEpisode?.id == episode.id ? playerStore.currentTime : nil
+    }
+
+    /// The last line that has started. Binary search: thousands of lines, and
+    /// this re-runs on every tick of the clock.
+    private var currentIndex: Int {
+        guard let now else { return -1 }
+        var lo = 0, hi = segments.count - 1, found = -1
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if segments[mid].start <= now { found = mid; lo = mid + 1 } else { hi = mid - 1 }
+        }
+        return found
+    }
+
+    var body: some View {
+        let current = currentIndex
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(segments.indices, id: \.self) { i in
+                        row(i, current: current).id(i)
+                    }
+                    footer
+                }
+                .padding(.vertical, 12)
+            }
+            .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { _ in
+                userScrolledAt = Date()
+            })
+            .mask(edgeFades)
+            .onAppear { follow(current, proxy: proxy) }
+            .onChange(of: current) { index in follow(index, proxy: proxy) }
+        }
+    }
+
+    private func follow(_ index: Int, proxy: ScrollViewProxy) {
+        guard index >= 0, Date().timeIntervalSince(userScrolledAt) > 6 else { return }
+        if hasCentered {
+            withAnimation(.easeInOut(duration: 0.45)) { proxy.scrollTo(index, anchor: .center) }
+        } else {
+            proxy.scrollTo(index, anchor: .center)
+            hasCentered = true
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ i: Int, current: Int) -> some View {
+        let segment = segments[i]
+        let isCurrent = i == current
+        let isPast = i < current
+        let isMusic = segment.isUnclear && isMusicStretch(segment)
+
+        Button { onSeek(segment.start) } label: {
+            Group {
+                if segment.isUnclear {
+                    if isMusic {
+                        MusicNotes(played: played(segment, isCurrent: isCurrent, isPast: isPast))
+                            .foregroundColor(unclearTone(isCurrent: isCurrent, isPast: isPast))
+                    } else {
+                        Text("[unclear]")
+                            .font(.app(size: 15, weight: .semibold))
+                            .foregroundColor(unclearTone(isCurrent: isCurrent, isPast: isPast))
+                    }
+                } else {
+                    lineText(segment, isCurrent: isCurrent)
+                        .font(.app(size: 19, weight: .bold))
+                        .tracking(-0.19)
+                        .foregroundColor(isCurrent ? .white : isPast ? .white.opacity(0.9) : .white.opacity(0.45))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .animation(.easeInOut(duration: 0.5), value: isCurrent)
+            .animation(.easeInOut(duration: 0.5), value: isPast)
+        }
+        .buttonStyle(.plain)
+        .padding(.top, songStarts.contains(i) ? 24 : 0)
+        .accessibilityLabel(
+            segment.isUnclear
+                ? (isMusic ? "Music, \(Self.spokenLength(segment.end - segment.start))" : "Unclear")
+                : segment.text
+        )
+        .accessibilityHint("Plays from here")
+    }
+
+    /// The current line lights word by word when its word timings still line
+    /// up one for one with its (possibly corrected) text; otherwise whole.
+    private func lineText(_ segment: TranscriptSegment, isCurrent: Bool) -> Text {
+        guard isCurrent, let now, let words = segment.words else { return Text(segment.text) }
+        let shown = segment.text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !shown.isEmpty, shown.count == words.w.count else { return Text(segment.text) }
+        let spoken = words.starts(from: segment.start).filter { $0 <= now }.count
+        return shown.enumerated().reduce(Text("")) { text, item in
+            let (j, word) = item
+            return text + Text(j < shown.count - 1 ? word + " " : word)
+                .foregroundColor(j < spoken ? .white : .white.opacity(0.4))
+        }
+    }
+
+    private func isMusicStretch(_ segment: TranscriptSegment) -> Bool {
+        guard let firstTrackStart else { return false }
+        return segment.start >= firstTrackStart && segment.end - segment.start >= Self.musicFromSeconds
+    }
+
+    private func played(_ segment: TranscriptSegment, isCurrent: Bool, isPast: Bool) -> Double {
+        if isPast { return 1 }
+        guard isCurrent, let now, segment.end > segment.start else { return 0 }
+        return min(1, max(0, (now - segment.start) / (segment.end - segment.start)))
+    }
+
+    private func unclearTone(isCurrent: Bool, isPast: Bool) -> Color {
+        .white.opacity(isCurrent ? 0.8 : isPast ? 0.5 : 0.35)
+    }
+
+    private static func spokenLength(_ seconds: Double) -> String {
+        seconds < 90 ? "\(Int((seconds / 5).rounded()) * 5) seconds" : "\(Int((seconds / 60).rounded())) minutes"
+    }
+
+    /// Said plainly, so a line that reads oddly looks like a machine's work
+    /// rather than something the show got wrong.
+    private var footer: some View {
+        Text(segments.contains(where: \.isUnclear)
+             ? "Transcribed automatically and cross-checked. Where the checks couldn’t agree on the words, the line is marked unclear — tap it to listen."
+             : "Transcribed automatically and checked by hand. Lyrics and names may still be wrong.")
+            .font(.app(size: 11))
+            .foregroundColor(.white.opacity(0.5))
+            .padding(.horizontal, 16)
+            .padding(.top, 24)
+            .padding(.bottom, 8)
+    }
+
+    /// Lines soften into the panel at the top and bottom instead of being cut.
+    private var edgeFades: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: 24)
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 32)
+        }
+    }
+}
+
+/// Three notes that fill, each over its own third of the stretch — how far
+/// through a song with no lyrics you are, without looking like a loader.
+private struct MusicNotes: View {
+    let played: Double
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ForEach(0..<3, id: \.self) { i in
+                Text("♪")
+                    .opacity(0.3 + 0.7 * min(1, max(0, played * 3 - Double(i))))
+                    .animation(.easeInOut(duration: 0.3), value: played)
+            }
+        }
+        .font(.app(size: 22, weight: .bold))
+        .padding(.vertical, 2)
+        .accessibilityHidden(true)
     }
 }

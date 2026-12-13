@@ -175,7 +175,17 @@ final class APIClient {
     }
     private let streamUrlCache = StreamUrlCache()
 
-    private let baseURL = "https://soulector.app/api/trpc"
+    /// Debug builds can point at a local server with a launch argument
+    /// (`-apiBaseURL http://127.0.0.1:3000/api/trpc`), to try server changes
+    /// before they ship. Release builds always talk to soulector.app.
+    private let baseURL: String = {
+        #if DEBUG
+        if let override = UserDefaults.standard.string(forKey: "apiBaseURL"), !override.isEmpty {
+            return override
+        }
+        #endif
+        return "https://soulector.app/api/trpc"
+    }()
     private let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
@@ -233,11 +243,54 @@ final class APIClient {
         return try await fetch(url)
     }
 
+    /// The episode's transcript, or nil when it has none yet.
+    func fetchTranscript(episodeId: String) async throws -> EpisodeTranscript? {
+        let url = try makeURL(procedure: "episode.getTranscript", input: ["episodeId": episodeId])
+        return try await fetch(url)
+    }
+
     /// Full search index: every episode across all collectives with its tracks.
     /// The procedure takes no input, so — like the web calling it with
     /// `undefined` — we send no `input` query param at all.
     func fetchSearchIndex() async throws -> [SearchIndexEpisode] {
         guard let url = URL(string: "\(baseURL)/episodes.searchIndex") else { throw APIError.badURL }
         return try await fetch(url)
+    }
+}
+
+// MARK: - Transcripts
+
+/// What was said in an episode, line by line — the same shape the web reads
+/// from `episode.getTranscript`.
+struct EpisodeTranscript: Decodable, Equatable {
+    let episodeId: String
+    let segments: [TranscriptSegment]
+}
+
+struct TranscriptSegment: Decodable, Equatable {
+    let start: Double
+    let end: Double
+    let text: String
+    /// Word timings, when the line still has them (`src/lib/transcriptWords.ts`).
+    let words: TranscriptWords?
+    /// A stretch the checks couldn't vouch for. Its words are left out on
+    /// purpose; consecutive unclear lines arrive as one segment.
+    let unclear: Bool?
+
+    var isUnclear: Bool { unclear == true }
+}
+
+/// Only word starts travel: `o` is centiseconds since the previous word's
+/// start, the first one counted from the line's own start.
+struct TranscriptWords: Decodable, Equatable {
+    let w: [String]
+    let o: [Int]
+
+    func starts(from lineStart: Double) -> [Double] {
+        var cs = Int((lineStart * 100).rounded())
+        return o.map { delta in
+            cs += delta
+            return Double(cs) / 100
+        }
     }
 }

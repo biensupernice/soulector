@@ -11,6 +11,12 @@ export interface AudioPlayerProps {
   onPlay: () => void;
   onEnded?: () => void;
   cuePosition?: number;
+  /**
+   * Hands over the underlying element, so a caller that needs to drive it
+   * directly — seeking to a line while it is already loaded, say — can,
+   * instead of this component growing a prop for every such operation.
+   */
+  ref?: React.Ref<HTMLAudioElement>;
 }
 
 function isHlsUrl(url: string) {
@@ -37,8 +43,17 @@ export function AudioPlayer({
   onEnded,
   volume = 100,
   cuePosition,
+  ref: externalRef,
 }: AudioPlayerProps) {
   const ref = useRef<HTMLAudioElement>(null);
+
+  // Both refs end up on the one element: ours for the playback effects above,
+  // the caller's for whatever it drives directly.
+  function setElement(el: HTMLAudioElement | null) {
+    ref.current = el;
+    if (typeof externalRef === "function") externalRef(el);
+    else if (externalRef) externalRef.current = el;
+  }
 
   // Duration is known as soon as metadata arrives, well before enough audio
   // has buffered to fire canplaythrough. Reporting ready here lets the UI
@@ -175,7 +190,7 @@ export function AudioPlayer({
   return (
     <audio
       className="block h-px scale-y-0"
-      ref={ref}
+      ref={setElement}
       onPlay={onPlay}
       onPause={onPause}
       onEnded={onEnded}
