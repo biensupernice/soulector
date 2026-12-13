@@ -29,6 +29,9 @@ import {
 } from "@/server/transcripts";
 import {
   applyBatch,
+  applyRequests,
+  listTranscriptQueue,
+  setHeld,
   applyEditRequest,
   editRequestHint,
   editRequestsCollection,
@@ -219,6 +222,15 @@ type StreamUrlsResponse = {
  * early or reads past the end, and the symptom is a transcript that highlights
  * the wrong word rather than anything that looks like a bad request.
  */
+const checkKind = z.enum(["lyrics", "placed", "agree", "close", "mixed", "differ", "alone"]);
+const transcriptChecks = z.object({
+  lines: z.record(z.union([checkKind, z.literal("short")]), z.number().int().nonnegative()),
+  byEar: z.record(
+    checkKind,
+    z.object({ right: z.number().int(), wrong: z.number().int(), unsure: z.number().int() }),
+  ),
+});
+
 const wordTimings = z
   .object({
     w: z.array(z.string()),
@@ -806,6 +818,7 @@ export const episodeRouter = router({
                       logprob: z.number().optional(),
                       words: wordTimings,
                       unclear: z.literal(true).optional(),
+                      backed: z.enum(["lyrics", "model", "ear"]).optional(),
                     }),
                   )
                   .min(1),
@@ -827,6 +840,7 @@ export const episodeRouter = router({
                       }),
                     )
                     .optional(),
+                  checks: transcriptChecks.optional(),
                 })
                 .optional(),
             }),
@@ -906,6 +920,7 @@ export const episodeRouter = router({
               logprob: z.number().optional(),
               words: wordTimings,
               unclear: z.literal(true).optional(),
+              backed: z.enum(["lyrics", "model", "ear"]).optional(),
             }),
           )
           .optional(),
@@ -994,6 +1009,16 @@ export const episodeRouter = router({
     .mutation(async ({ ctx, input }) => {
       return applyEditRequest(ctx.db, input.id);
     }),
+  /** Transcripts waiting to go live, with what backs each one. */
+  "admin.transcriptQueue": authenticatedProcedure.query(async ({ ctx }) =>
+    listTranscriptQueue(ctx.db),
+  ),
+  "admin.holdEditRequest": authenticatedProcedure
+    .input(z.object({ id: z.string(), held: z.boolean() }))
+    .mutation(async ({ ctx, input }) => setHeld(ctx.db, input.id, input.held)),
+  "admin.applyEditRequests": authenticatedProcedure
+    .input(z.object({ ids: z.array(z.string()).min(1).max(10) }))
+    .mutation(async ({ ctx, input }) => applyRequests(ctx.db, input.ids)),
   "admin.applyEditRequestBatch": authenticatedProcedure
     .input(z.object({ batchId: z.string() }))
     .mutation(async ({ ctx, input }) => {

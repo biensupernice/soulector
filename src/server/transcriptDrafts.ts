@@ -533,6 +533,11 @@ export async function readerSegments(db: Db, id: string): Promise<TranscriptSegm
       continue;
     }
     const seg: TranscriptSegment = { start: s.start, end: s.end, text: s.text };
+    const es = evidence.get(s.key) ?? [];
+    const kind = lineKind(s, es);
+    if (kind === "lyrics" || kind === "placed") seg.backed = "lyrics";
+    else if (kind === "agree" || kind === "close") seg.backed = "model";
+    else if (es.some((e) => e.check === "ear")) seg.backed = "ear";
     if (s.lang) seg.lang = s.lang;
     if (s.words) seg.words = s.words;
     out.push(seg);

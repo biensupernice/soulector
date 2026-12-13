@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useRouter } from "next/router";
+import { TranscriptQueue, TranscriptReviewScreen } from "./TranscriptReview";
 import { trpc } from "@/utils/trpc";
 import { HIDDEN_COLLECTIVES } from "@/lib/collectives";
 import type { SyncRunProjection, SyncRunSummary } from "@/server/sync-runs";
@@ -106,6 +107,19 @@ export function AdminScreen({ onSignOut }: { onSignOut: () => void }) {
   if (typeof router.query.draft === "string") {
     const id = router.query.draft;
     return <DraftView id={id} onBack={() => go({ drafts: "1" })} onSpotCheck={() => go({ spot: id })} />;
+  }
+  if (router.query.transcripts === "1") {
+    return <TranscriptQueue onBack={() => go({})} onOpen={(id) => go({ publish: id })} />;
+  }
+  if (typeof router.query.publish === "string") {
+    const id = router.query.publish;
+    return (
+      <TranscriptReviewScreen
+        id={id}
+        onBack={() => go({ transcripts: "1" })}
+        onEdit={() => go({ change: id })}
+      />
+    );
   }
   if (router.query.drafts === "1") {
     return <DraftList onOpen={(id) => go({ draft: id })} onKinds={() => go({ kinds: "1" })} onBack={() => go({})} />;
@@ -257,16 +271,23 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
               tone={waiting > 0 ? "attention" : "neutral"}
               detail={
                 waiting > 0
-                  ? `Across ${data.editRequests.batches} ${data.editRequests.batches === 1 ? "batch" : "batches"}`
+                  ? "Transcripts ready to publish"
                   : "Nothing to review"
               }
               action={
-                <Button
-                  onClick={() => goToReview(openBatches[0]?.batchId)}
-                  variant={waiting > 0 ? "primary" : "secondary"}
-                >
-                  {waiting > 0 ? "Review" : "See all"}
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    onClick={() =>
+                      router.push({ pathname: router.pathname, query: { transcripts: "1" } }, undefined, { shallow: true })
+                    }
+                    variant={waiting > 0 ? "primary" : "secondary"}
+                  >
+                    {waiting > 0 ? "Review" : "Transcripts"}
+                  </Button>
+                  <Button variant="quiet" onClick={() => goToReview()}>
+                    Every change
+                  </Button>
+                </div>
               }
             />
           </div>
@@ -279,38 +300,6 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
             </Card>
           ) : null}
 
-          {openBatches.length > 0 ? (
-            <Card
-              title="Batches with changes waiting"
-              action={
-                <Button variant="quiet" onClick={() => goToReview()}>
-                  All changes
-                </Button>
-              }
-              padded={false}
-            >
-              <ul className="divide-y divide-gray-100">
-                {openBatches.map((batch) => (
-                  <li key={batch.batchId}>
-                    <button
-                      onClick={() => goToReview(batch.batchId)}
-                      className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-gray-50"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium">
-                          {batch.batchLabel}
-                        </div>
-                        <div className="mt-0.5 text-sm text-gray-500">
-                          {batch.source} · {timeAgo(batch.submittedAt)}
-                        </div>
-                      </div>
-                      <Pill tone="attention">{batch.counts.open} waiting</Pill>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          ) : null}
 
           <Card title="Coverage by collective" padded={false}>
             <ul className="divide-y divide-gray-100">

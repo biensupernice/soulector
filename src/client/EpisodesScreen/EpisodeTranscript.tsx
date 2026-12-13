@@ -6,6 +6,7 @@ import { useEpisodePlayhead } from "./useEpisodesScreenState";
 import { getScrollParent } from "./scrollParent";
 import { wordStarts, wordsSpokenBy } from "@/lib/transcriptWords";
 import type { WordTimings } from "@/lib/transcriptWords";
+import type { TranscriptSegment } from "@/server/transcripts";
 
 /**
  * The current line, with the words that have been said so far lit and the rest
@@ -311,18 +312,36 @@ export function EpisodeTranscriptList({
   episodeId,
   size = "md",
   trackStarts = [],
+  preview,
 }: {
   episodeId: string;
   /** "lg" on a wide screen, where there is room for bigger lines. */
   size?: "md" | "lg";
   /** Seconds at which each track starts, to leave a gap where songs change. */
   trackStarts?: number[];
+  /**
+   * A transcript that isn't published yet, shown exactly as it will be: the
+   * review screen's preview. It brings its own lines and its own playhead,
+   * because there is nothing to fetch and nothing playing.
+   */
+  preview?: {
+    segments: TranscriptSegment[];
+    atSecs: number;
+    onSeek: (secs: number) => void;
+  };
 }) {
   // Follows only its own episode: on desktop a panel can be open on a set
   // that isn't playing, and that one shouldn't light up someone else's lines.
-  const { progressMs, seekTo } = useEpisodePlayhead(episodeId);
-  const atSecs = progressMs === null ? -1 : progressMs / 1000;
-  const { data, loaded } = useEpisodeTranscript(episodeId);
+  const playhead = useEpisodePlayhead(episodeId);
+  const atSecs = preview
+    ? preview.atSecs
+    : playhead.progressMs === null
+      ? -1
+      : playhead.progressMs / 1000;
+  const seekTo = preview ? preview.onSeek : playhead.seekTo;
+  const fetched = useEpisodeTranscript(episodeId, !preview);
+  const loaded = preview ? true : fetched.loaded;
+  const data = preview ? { segments: preview.segments } : fetched.data;
 
   const segments = loaded && data ? data.segments : [];
   const songStarts = useMemo(
