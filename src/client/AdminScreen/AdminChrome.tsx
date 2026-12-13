@@ -1,4 +1,4 @@
-import { ReactNode } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { formatDistanceToNow } from "date-fns";
 import { cn } from "@/lib/utils";
 
@@ -15,6 +15,16 @@ import { cn } from "@/lib/utils";
 export const timeAgo = (iso: string) =>
   formatDistanceToNow(new Date(iso), { addSuffix: true });
 
+/**
+ * The page frame: a navigation bar and a large title, the way iOS does it.
+ *
+ * The bar holds only the way back and, once the large title has scrolled
+ * away, the title again in small — so the top of a page reads as a heading
+ * and the bar stays out of the way until it is needed. It is clear at the
+ * top and turns frosted, with a hairline, once something is scrolling under
+ * it. Sticky, because these pages are long and the way back should never be
+ * a scroll away.
+ */
 export function AdminPage({
   title,
   subtitle,
@@ -30,53 +40,100 @@ export function AdminPage({
   onSignOut?: () => void;
   children: ReactNode;
 }) {
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [titleGone, setTitleGone] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 4);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    // The bar is 44px; the title counts as gone once it has slid under it.
+    const io = new IntersectionObserver(
+      ([entry]) => setTitleGone(!entry.isIntersecting),
+      { rootMargin: "-52px 0px 0px 0px", threshold: 0 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
   return (
-    <div className="min-h-screen bg-gray-50/60">
-      {/* Sticky, because these pages are long and the way back should not
-          require scrolling to the top to find it. */}
-      <header className="sticky top-0 z-20 border-b border-gray-200 bg-white/85 backdrop-blur pt-safe-top">
-        <div className="mx-auto max-w-5xl px-4 py-3">
-          {back ? (
-            <button
-              onClick={back.onClick}
-              className="-ml-1 mb-1 flex items-center gap-1 text-sm font-medium text-gray-500 hover:text-gray-900"
-            >
-              <span aria-hidden>‹</span>
-              {back.label}
-            </button>
-          ) : null}
-          {/* On a phone the actions drop under the title rather than squeeze
-              it to a few letters: a title cut to "Soulecti…" names nothing. */}
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-            <div className="min-w-0">
-              <h1
-                className={cn(
-                  "line-clamp-2 font-bold tracking-tight sm:truncate",
-                  back ? "text-lg" : "text-2xl",
-                )}
+    <div className="min-h-screen bg-gray-50">
+      <header
+        className={cn(
+          "sticky top-0 z-30 pt-safe-top transition-[background-color,border-color] duration-200",
+          scrolled
+            ? "border-b border-gray-200/80 bg-white/80 backdrop-blur-xl backdrop-saturate-150"
+            : "border-b border-transparent bg-gray-50",
+        )}
+      >
+        <div className="mx-auto grid h-11 max-w-5xl grid-cols-[1fr_auto_1fr] items-center px-2">
+          <div className="min-w-0">
+            {back ? (
+              <button
+                onClick={back.onClick}
+                className="flex h-11 max-w-full items-center gap-0.5 rounded-lg pl-1 pr-2 text-[17px] font-medium text-gray-900 active:opacity-50"
               >
-                {title}
-              </h1>
-              {subtitle ? (
-                <div className="mt-0.5 text-sm text-gray-500">{subtitle}</div>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {actions}
-              {onSignOut ? (
-                <button
-                  onClick={onSignOut}
-                  className="text-sm text-gray-400 underline underline-offset-4 hover:text-gray-700"
+                <svg
+                  aria-hidden
+                  width="13"
+                  height="21"
+                  viewBox="0 0 13 21"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="shrink-0"
                 >
-                  Sign out
-                </button>
-              ) : null}
-            </div>
+                  <path d="M10.5 2 2.5 10.5l8 8.5" />
+                </svg>
+                <span className="ml-1 truncate">{back.label}</span>
+              </button>
+            ) : null}
+          </div>
+          <div
+            aria-hidden={!titleGone}
+            className={cn(
+              "max-w-[56vw] truncate text-center text-[17px] font-semibold transition-opacity duration-200 sm:max-w-md",
+              titleGone ? "opacity-100" : "opacity-0",
+            )}
+          >
+            {title}
+          </div>
+          <div className="flex justify-end">
+            {onSignOut ? (
+              <button
+                onClick={onSignOut}
+                className="h-11 rounded-lg px-2 text-[15px] font-medium text-gray-500 active:opacity-50"
+              >
+                Sign out
+              </button>
+            ) : null}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-4 px-4 py-4 pb-24">
+      <div className="mx-auto max-w-5xl px-4 pb-2 pt-1">
+        <h1
+          ref={titleRef}
+          className="text-[28px] font-bold leading-[34px] tracking-tight text-gray-900 sm:text-[32px] sm:leading-[38px]"
+        >
+          {title}
+        </h1>
+        {subtitle ? (
+          <div className="mt-1 text-[15px] leading-5 text-gray-500">{subtitle}</div>
+        ) : null}
+        {actions ? <div className="mt-3 flex flex-wrap items-center gap-2">{actions}</div> : null}
+      </div>
+
+      <main className="mx-auto max-w-5xl space-y-4 px-4 py-3 pb-24">
         {children}
       </main>
     </div>
