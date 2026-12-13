@@ -318,7 +318,7 @@ export function TranscriptQueue({
                       </div>
                     ) : null}
                   </div>
-                  <span aria-hidden className="text-gray-400">›</span>
+                  <svg aria-hidden width="8" height="13" viewBox="0 0 8 13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-gray-300"><path d="M1.5 1.5 6.5 6.5l-5 5" /></svg>
                 </button>
               );
             })}
